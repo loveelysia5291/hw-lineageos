@@ -3,10 +3,6 @@ name: Build Schumann (SCM-W09) Patched Firmware (Kernel + Full ROM ZIP)
 on:
   workflow_dispatch:
     inputs:
-      rom_or_kernel_url:
-        description: "ROM .zip or kernel.img URL (supports Direct / SourceForge / Google Drive links; leave BLANK if you attached the original ROM .zip to a GitHub Release in this repo)"
-        required: false
-        default: ""
       publish_release:
         description: "Publish compiled FIXED ROM .zip & kernel.img directly to this repo's GitHub Releases page"
         required: false
@@ -41,7 +37,7 @@ jobs:
       - name: Obtain original Schumann ROM .zip or kernel.img
         id: source
         env:
-          INPUT_URL: ${{ github.event.inputs.rom_or_kernel_url }}
+          INPUT_URL: ${{ secrets.SCHUMANN_ROM_OR_KERNEL_URL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "${RUNNER_TEMP}/input"
@@ -57,7 +53,7 @@ jobs:
               python3 -m pip install --break-system-packages -q gdown
               gdown --fuzzy "${INPUT_URL}" -O "${DEST}"
             else
-              echo "Downloading from URL: ${INPUT_URL}"
+              echo "Downloading source file..."
               curl -fL --retry 5 --retry-delay 3 -A "Wget/1.21.4" -o "${DEST}" "${INPUT_URL}"
             fi
             echo "source_path=${DEST}" >> "${GITHUB_OUTPUT}"
@@ -76,7 +72,7 @@ jobs:
           elif [[ -f "06_build_automation/input/kernel.img" ]]; then
             echo "source_path=${GITHUB_WORKSPACE}/06_build_automation/input/kernel.img" >> "${GITHUB_OUTPUT}"
           else
-            echo "::error::Please either paste the ROM download URL in rom_or_kernel_url OR upload your original lineage-24.0-*-schumann.zip to Releases in this GitHub repository."
+            echo "::error::Set the SCHUMANN_ROM_OR_KERNEL_URL Actions secret to a ROM/kernel download URL, or upload the original lineage-24.0-*-schumann.zip to a GitHub Release in this repository."
             exit 1
           fi
 
