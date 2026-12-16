@@ -16,16 +16,13 @@ on:
 permissions:
   contents: write
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-
 jobs:
   build-firmware:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Free runner disk space for 1.5 GB ROM repack + kernel build
         run: |
@@ -107,7 +104,7 @@ jobs:
           ls -lh out/
 
       - name: Upload kernel workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: schumann-lineageos24-patched-kernel
           path: |
