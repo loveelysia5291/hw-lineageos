@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       rom_or_kernel_url:
-        description: "ROM .zip or kernel.img URL (supports Direct / SourceForge / Google Drive links; leave BLANK if you attached the original ROM .zip to a GitHub Release in this repo)"
+        description: "Optional ROM .zip or kernel.img URL override (leave BLANK to use SCHUMANN_ROM_OR_KERNEL_URL secret or GitHub Release attachment)"
         required: false
         default: ""
       publish_release:
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Free runner disk space for 1.5 GB ROM repack + kernel build
         run: |
@@ -41,7 +41,7 @@ jobs:
       - name: Obtain original Schumann ROM .zip or kernel.img
         id: source
         env:
-          INPUT_URL: ${{ github.event.inputs.rom_or_kernel_url }}
+          INPUT_URL: ${{ github.event.inputs.rom_or_kernel_url || secrets.SCHUMANN_ROM_OR_KERNEL_URL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "${RUNNER_TEMP}/input"
@@ -57,7 +57,7 @@ jobs:
               python3 -m pip install --break-system-packages -q gdown
               gdown --fuzzy "${INPUT_URL}" -O "${DEST}"
             else
-              echo "Downloading from URL: ${INPUT_URL}"
+              echo "Downloading source file..."
               curl -fL --retry 5 --retry-delay 3 -A "Wget/1.21.4" -o "${DEST}" "${INPUT_URL}"
             fi
             echo "source_path=${DEST}" >> "${GITHUB_OUTPUT}"
@@ -76,7 +76,7 @@ jobs:
           elif [[ -f "06_build_automation/input/kernel.img" ]]; then
             echo "source_path=${GITHUB_WORKSPACE}/06_build_automation/input/kernel.img" >> "${GITHUB_OUTPUT}"
           else
-            echo "::error::Please either paste the ROM download URL in rom_or_kernel_url OR upload your original lineage-24.0-*-schumann.zip to Releases in this GitHub repository."
+            echo "::error::Set the SCHUMANN_ROM_OR_KERNEL_URL Actions secret, provide rom_or_kernel_url, or upload the original lineage-24.0-*-schumann.zip to a GitHub Release in this repository."
             exit 1
           fi
 
@@ -97,13 +97,14 @@ jobs:
               "${SRC}" \
               "out/kernel_schumann_permissive.img" \
               "out/lineage-24.0-schumann-FIXED.zip"
+            sudo chown -R "$(id -u):$(id -g)" out/
           else
             echo "Input is raw kernel.img/dtb (not full ROM .zip); outputting compiled kernel images only."
           fi
           ls -lh out/
 
       - name: Upload kernel workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: schumann-lineageos24-patched-kernel
           path: |
@@ -127,6 +128,7 @@ jobs:
             out/SHA256SUMS.txt; do
             [[ -f "${f}" ]] && ASSETS+=("${f}")
           done
+          gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --cleanup-tag --yes 2>/dev/null || true
           gh release create "${TAG}" "${ASSETS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "LineageOS 24 Schumann (SCM-W09) Patched Firmware (#${GITHUB_RUN_NUMBER})" \

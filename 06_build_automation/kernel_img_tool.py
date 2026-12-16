@@ -4,14 +4,16 @@ Cross-platform Kirin 980 (Schumann / SCM-W09) kernel.img extractor & repacker.
 Works on Windows, Linux, WSL2, and GitHub Actions using only Python 3 stdlib.
 
 Features:
-  1. extract: Reads an Android boot image `kernel.img` (or extracts `kernel.img`
-     directly from a LineageOS `.zip`), saves `header.json`, decompresses the
+  1. extract: Reads an Android boot image `kernel.img` / `boot.img` (or extracts it
+     directly from a LineageOS `.zip`), saves `header.json`, `ramdisk.bin`,
+     `second.bin`, and unsigned AVB0/AVBf templates (if present), decompresses the
      embedded `uniLoader.gz` payload, locates and validates the 4096-aligned
      Flattened Device Tree (`blob/dtb`, `huawei,schumann-dtb-catalog-v1` or
      single Kirin 980 DTB), and inspects BOE DVT2 panel presence.
   2. repack: Packs a newly compiled `uniLoader.gz` into a flashable Kirin 980
-     `kernel.img` (`ANDROID!` boot header v0/v1), preserving template offsets
-     and configuring `--selinux enforcing` or `--selinux permissive`.
+     `kernel.img` / `boot.img` (`ANDROID!` boot header v0/v1), preserving ramdisk,
+     header metadata, unsigned AVB0/AVBf hash footer, and configuring
+     `--selinux enforcing` or `--selinux permissive`.
 """
 
 import argparse
@@ -19,7 +21,6 @@ import gzip
 import hashlib
 import json
 import os
-import re
 import struct
 import sys
 import zipfile
@@ -63,6 +64,92 @@ def load_kernel_img_bytes(input_path: str) -> bytes:
         return f.read()
 
 
+def extract_unsigned_avb(raw: bytes, end_off: int):
+    if len(raw) < end_off + 256 + 64 or raw[-64:-60] != b"AVBf":
+        return None
+
+    f_magic, _, _, orig_img_sz, vbmeta_off, vbmeta_sz = struct.unpack(">4sIIQQQ", raw[-64:-28])
+    if (
+        f_magic != b"AVBf"
+        or orig_img_sz != end_off
+        or vbmeta_off != end_off
+        or vbmeta_sz < 256
+        or vbmeta_sz > 65536
+        or vbmeta_off + vbmeta_sz + 64 > len(raw)
+    ):
+        return None
+
+    avb_blk = raw[vbmeta_off : vbmeta_off + vbmeta_sz]
+    if avb_blk[:4] != b"AVB0":
+        return None
+
+    _, _, _, auth_blk_sz, aux_blk_sz, alg = struct.unpack_from(">4sIIQQI", avb_blk, 0)
+    if alg != 0 or auth_blk_sz != 0 or 256 + aux_blk_sz > len(avb_blk):
+        return None
+
+    return {
+        "total_image_size": len(raw),
+        "avb_block": avb_blk,
+        "avb_footer": raw[-64:],
+    }
+
+
+def rebuild_unsigned_avb(boot_body: bytes, total_image_size: int, avb_blk_orig: bytes, avb_footer_orig: bytes):
+    new_end = len(boot_body)
+    if new_end + len(avb_blk_orig) + 64 > total_image_size:
+        print(
+            f"[warn] New boot payload ({new_end} bytes) exceeds template AVB image size "
+            f"({total_image_size} bytes); writing raw boot image without AVB footer."
+        )
+        return None
+
+    avb_blk = bytearray(avb_blk_orig)
+    _, _, _, auth_blk_sz, aux_blk_sz, alg = struct.unpack_from(">4sIIQQI", avb_blk, 0)
+    if alg != 0 or auth_blk_sz != 0 or 256 + aux_blk_sz > len(avb_blk):
+        return None
+
+    pos = 256
+    aux_end = 256 + aux_blk_sz
+    updated_hash = False
+    while pos + 16 <= aux_end:
+        tag, nb = struct.unpack_from(">QQ", avb_blk, pos)
+        if nb == 0 or pos + 16 + nb > aux_end:
+            break
+        if tag == 2 and nb >= 116:
+            _, halg_raw, plen, slen, dlen, _ = struct.unpack_from(">Q32sIIII", avb_blk, pos + 16)
+            halg = halg_raw.split(b"\x00", 1)[0].decode("ascii", "ignore").lower()
+            pname_off = pos + 16 + 116
+            salt_off = pname_off + plen
+            digest_off = salt_off + slen
+            if digest_off + dlen <= pos + 16 + nb:
+                salt = bytes(avb_blk[salt_off : salt_off + slen])
+                if halg == "sha256" and dlen == 32:
+                    new_digest = hashlib.sha256(salt + boot_body).digest()
+                elif halg == "sha1" and dlen == 20:
+                    new_digest = hashlib.sha1(salt + boot_body).digest()
+                elif halg == "sha512" and dlen == 64:
+                    new_digest = hashlib.sha512(salt + boot_body).digest()
+                else:
+                    new_digest = None
+                if new_digest is not None:
+                    struct.pack_into(">Q", avb_blk, pos + 16, new_end)
+                    avb_blk[digest_off : digest_off + dlen] = new_digest
+                    updated_hash = True
+        pos += 16 + nb
+
+    if not updated_hash:
+        return None
+
+    avbf = bytearray(avb_footer_orig)
+    struct.pack_into(">QQQ", avbf, 12, new_end, new_end, len(avb_blk))
+
+    out_img = bytearray(total_image_size)
+    out_img[:new_end] = boot_body
+    out_img[new_end : new_end + len(avb_blk)] = avb_blk
+    out_img[-64:] = avbf
+    return bytes(out_img)
+
+
 def parse_boot_image(raw: bytes) -> tuple:
     if len(raw) < 1632 or raw[:8] != BOOT_MAGIC:
         raise RuntimeError("Input is not a valid ANDROID! boot/kernel image")
@@ -90,10 +177,12 @@ def parse_boot_image(raw: bytes) -> tuple:
     k_off = page_size
     r_off = k_off + align_up(kernel_size, page_size)
     s_off = r_off + align_up(ramdisk_size, page_size)
+    end_off = s_off + align_up(second_size, page_size)
 
     kernel_payload = raw[k_off : k_off + kernel_size]
     ramdisk_payload = raw[r_off : r_off + ramdisk_size] if ramdisk_size else b""
     second_payload = raw[s_off : s_off + second_size] if second_size else b""
+    avb_info = extract_unsigned_avb(raw, end_off)
 
     meta = {
         "kernel_addr": kernel_addr,
@@ -107,7 +196,9 @@ def parse_boot_image(raw: bytes) -> tuple:
         "cmdline": cmdline,
         "extra_cmdline": extra_cmdline,
     }
-    return meta, kernel_payload, ramdisk_payload, second_payload
+    if avb_info is not None:
+        meta["total_image_size"] = avb_info["total_image_size"]
+    return meta, kernel_payload, ramdisk_payload, second_payload, avb_info
 
 
 def find_embedded_dtb(uniloader_bin: bytes) -> bytes:
@@ -182,7 +273,7 @@ def rewrite_cmdline_selinux(cmdline: str, mode: str) -> str:
 def cmd_extract(args: argparse.Namespace) -> None:
     os.makedirs(args.out_dir, exist_ok=True)
     raw = load_kernel_img_bytes(args.input)
-    meta, kernel_payload, ramdisk_payload, second_payload = parse_boot_image(raw)
+    meta, kernel_payload, ramdisk_payload, second_payload, avb_info = parse_boot_image(raw)
 
     header_path = os.path.join(args.out_dir, "header.json")
     with open(header_path, "w", encoding="utf-8", newline="\n") as f:
@@ -190,14 +281,35 @@ def cmd_extract(args: argparse.Namespace) -> None:
         f.write("\n")
     print(f"[info] Saved boot image header metadata -> {header_path}")
 
+    ramdisk_path = os.path.join(args.out_dir, "ramdisk.bin")
     if ramdisk_payload:
-        ramdisk_path = os.path.join(args.out_dir, "ramdisk.bin")
         with open(ramdisk_path, "wb") as f:
             f.write(ramdisk_payload)
+        print(f"[info] Saved ramdisk payload ({len(ramdisk_payload)} bytes) -> {ramdisk_path}")
+    elif os.path.exists(ramdisk_path):
+        os.remove(ramdisk_path)
+
+    second_path = os.path.join(args.out_dir, "second.bin")
     if second_payload:
-        second_path = os.path.join(args.out_dir, "second.bin")
         with open(second_path, "wb") as f:
             f.write(second_payload)
+    elif os.path.exists(second_path):
+        os.remove(second_path)
+
+    avb_blk_path = os.path.join(args.out_dir, "avb_block.bin")
+    avb_ftr_path = os.path.join(args.out_dir, "avb_footer.bin")
+    if avb_info is not None:
+        with open(avb_blk_path, "wb") as f:
+            f.write(avb_info["avb_block"])
+        with open(avb_ftr_path, "wb") as f:
+            f.write(avb_info["avb_footer"])
+        print(
+            f"[info] Saved unsigned AVB0/AVBf template (partition size {avb_info['total_image_size']} bytes)"
+        )
+    else:
+        for stale in (avb_blk_path, avb_ftr_path):
+            if os.path.exists(stale):
+                os.remove(stale)
 
     if kernel_payload[:2] == b"\x1f\x8b":
         uniloader_bin = gzip.decompress(kernel_payload)
@@ -219,13 +331,39 @@ def cmd_repack(args: argparse.Namespace) -> None:
     meta = dict(DEFAULT_HEADER)
     ramdisk_payload = b""
     second_payload = b""
+    avb_info = None
 
     if args.template_img:
         raw = load_kernel_img_bytes(args.template_img)
-        meta, _, ramdisk_payload, second_payload = parse_boot_image(raw)
+        meta, _, ramdisk_payload, second_payload, avb_info = parse_boot_image(raw)
     elif args.template_json:
         with open(args.template_json, "r", encoding="utf-8") as f:
             meta.update(json.load(f))
+        tmpl_dir = os.path.dirname(os.path.abspath(args.template_json))
+        ramdisk_path = os.path.join(tmpl_dir, "ramdisk.bin")
+        second_path = os.path.join(tmpl_dir, "second.bin")
+        avb_blk_path = os.path.join(tmpl_dir, "avb_block.bin")
+        avb_ftr_path = os.path.join(tmpl_dir, "avb_footer.bin")
+        if os.path.isfile(ramdisk_path):
+            with open(ramdisk_path, "rb") as f:
+                ramdisk_payload = f.read()
+        if os.path.isfile(second_path):
+            with open(second_path, "rb") as f:
+                second_payload = f.read()
+        if (
+            "total_image_size" in meta
+            and os.path.isfile(avb_blk_path)
+            and os.path.isfile(avb_ftr_path)
+        ):
+            with open(avb_blk_path, "rb") as f:
+                avb_blk = f.read()
+            with open(avb_ftr_path, "rb") as f:
+                avb_ftr = f.read()
+            avb_info = {
+                "total_image_size": int(meta["total_image_size"]),
+                "avb_block": avb_blk,
+                "avb_footer": avb_ftr,
+            }
 
     with open(args.kernel, "rb") as f:
         kernel_payload = f.read()
@@ -246,6 +384,8 @@ def cmd_repack(args: argparse.Namespace) -> None:
     for blob in (kernel_payload, ramdisk_payload, second_payload):
         sha.update(blob)
         sha.update(struct.pack("<I", len(blob)))
+    if header_version >= 1:
+        sha.update(struct.pack("<I", 0))
     boot_id = sha.digest().ljust(32, b"\x00")
 
     hdr = bytearray(page_size)
@@ -279,13 +419,27 @@ def cmd_repack(args: argparse.Namespace) -> None:
         rem = len(b) % page_size
         return b + (b"\x00" * ((page_size - rem) % page_size))
 
-    out_bytes = bytes(hdr) + pad_page(kernel_payload) + pad_page(ramdisk_payload) + pad_page(second_payload)
+    boot_body = bytes(hdr) + pad_page(kernel_payload) + pad_page(ramdisk_payload) + pad_page(second_payload)
+    out_bytes = boot_body
+    has_avb = False
+    if avb_info is not None:
+        rebuilt = rebuild_unsigned_avb(
+            boot_body,
+            avb_info["total_image_size"],
+            avb_info["avb_block"],
+            avb_info["avb_footer"],
+        )
+        if rebuilt is not None:
+            out_bytes = rebuilt
+            has_avb = True
+
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "wb") as f:
         f.write(out_bytes)
     print(
         f"[info] Packed {args.output} ({len(out_bytes)} bytes, "
-        f"selinux={args.selinux}, page_size={page_size})"
+        f"ramdisk={len(ramdisk_payload)} bytes, selinux={args.selinux}, "
+        f"page_size={page_size}, avb_footer={has_avb})"
     )
 
 
@@ -293,16 +447,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Schumann Kirin 980 kernel.img DTB extractor & repacker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_ext = sub.add_parser("extract", help="Extract header.json and blob/dtb from kernel.img or ROM.zip")
-    p_ext.add_argument("--input", "-i", required=True, help="Path to kernel.img or LineageOS .zip")
+    p_ext = sub.add_parser("extract", help="Extract header.json, ramdisk.bin, and blob/dtb from kernel.img or ROM.zip")
+    p_ext.add_argument("--input", "-i", required=True, help="Path to kernel.img/boot.img or LineageOS .zip")
     p_ext.add_argument("--out-dir", "-o", required=True, help="Output directory for header.json and dtb")
     p_ext.set_defaults(func=cmd_extract)
 
-    p_rep = sub.add_parser("repack", help="Pack uniLoader.gz into flashable Kirin 980 kernel.img")
+    p_rep = sub.add_parser("repack", help="Pack uniLoader.gz into flashable Kirin 980 kernel.img / boot.img")
     p_rep.add_argument("--kernel", "-k", required=True, help="Path to compiled uniLoader.gz")
     p_rep.add_argument("--output", "-o", required=True, help="Output kernel.img path")
-    p_rep.add_argument("--template-img", help="Optional original kernel.img or ROM.zip to copy header from")
-    p_rep.add_argument("--template-json", help="Optional header.json produced by extract")
+    p_rep.add_argument("--template-img", help="Optional original kernel.img/boot.img or ROM.zip to copy header & ramdisk from")
+    p_rep.add_argument("--template-json", help="Optional header.json produced by extract (also loads sibling ramdisk.bin & AVB template)")
     p_rep.add_argument(
         "--selinux",
         choices=("enforcing", "permissive"),

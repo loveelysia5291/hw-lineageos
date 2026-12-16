@@ -31,6 +31,10 @@ if [[ "${FILE_DESC}" == *"Android sparse image"* ]]; then
 fi
 
 e2fsck -yf "${OUT_IMG}" || true
+if tune2fs -l "${OUT_IMG}" 2>/dev/null | grep -Eq "Filesystem features:.*\bread-only\b"; then
+    echo "[info] Clearing ext4 read-only feature flag for rw patching"
+    tune2fs -O ^read-only "${OUT_IMG}" || true
+fi
 if tune2fs -l "${OUT_IMG}" 2>/dev/null | grep -q "shared_blocks"; then
     echo "[info] Unsharing ext4 deduplicated blocks via e2fsck -E unshare_blocks"
     e2fsck -yf -E unshare_blocks "${OUT_IMG}" || true
@@ -130,6 +134,7 @@ echo "==> [5/5] Updating vendor_file_contexts & binary label on android.hardware
 VFC="${MNT_DIR}/etc/selinux/vendor_file_contexts"
 if [[ -f "${VFC}" ]]; then
     while IFS= read -r line; do
+        line="${line%$'\r'}"
         [[ -z "${line}" || "${line}" =~ ^# ]] && continue
         key="$(awk '{print $1}' <<< "${line}")"
         if ! grep -Fq "${key}" "${VFC}"; then

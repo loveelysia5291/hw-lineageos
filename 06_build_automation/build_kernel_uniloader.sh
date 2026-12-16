@@ -121,9 +121,6 @@ for patch_file in "${REPO_ROOT}/05_bootable_uniloader"/000*.patch; do
     git -C "${UNILOADER_SRC}" apply "${patch_file}"
 done
 
-cp -f "${KOUT}/arch/arm64/boot/Image" "${UNILOADER_SRC}/blob/Image"
-cp -f "${EXTRACTED_DIR}/dtb" "${UNILOADER_SRC}/blob/dtb"
-
 if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
     UL_CROSS="aarch64-linux-gnu-"
 else
@@ -131,6 +128,10 @@ else
 fi
 
 make -C "${UNILOADER_SRC}" ARCH=aarch64 CROSS_COMPILE="${UL_CROSS}" distclean
+mkdir -p "${UNILOADER_SRC}/blob"
+cp -f "${KOUT}/arch/arm64/boot/Image" "${UNILOADER_SRC}/blob/Image"
+cp -f "${EXTRACTED_DIR}/dtb" "${UNILOADER_SRC}/blob/dtb"
+
 make -C "${UNILOADER_SRC}" ARCH=aarch64 CROSS_COMPILE="${UL_CROSS}" schumann_defconfig
 make -C "${UNILOADER_SRC}" ARCH=aarch64 CROSS_COMPILE="${UL_CROSS}" -j"${JOBS}"
 
@@ -150,7 +151,10 @@ python3 "${SCRIPT_DIR}/kernel_img_tool.py" repack \
     "${TEMPLATE_ARGS[@]}" \
     --output "${OUT_DIR}/kernel_schumann_permissive.img"
 
-sha256sum "${OUT_DIR}/kernel_schumann_enforcing.img" "${OUT_DIR}/kernel_schumann_permissive.img" \
-    | tee "${OUT_DIR}/SHA256SUMS.txt"
+(
+    cd "${OUT_DIR}"
+    sha256sum kernel_schumann_enforcing.img kernel_schumann_permissive.img \
+        | tee SHA256SUMS.txt
+)
 
 echo "BUILD COMPLETE: ${OUT_DIR}/kernel_schumann_permissive.img & kernel_schumann_enforcing.img"

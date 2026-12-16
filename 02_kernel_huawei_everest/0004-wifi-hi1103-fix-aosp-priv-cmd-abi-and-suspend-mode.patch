@@ -210,7 +210,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
          return OAL_FAIL;
      }
 -    if (oal_copy_to_user(pst_ifr->ifr_data+8, puc_stat, ul_stat_len)) {
-+    if (oal_copy_to_user(puc_user_buf, puc_stat, ul_stat_len)) {
++    if (oal_copy_to_user(wal_priv_cmd_user_buf(pst_ifr), puc_stat, ul_stat_len)) {
          OAM_ERROR_LOG0(0, OAM_SF_CFG, "wal_ioctl_get_psm_stat: Failed to copy ioctl_data to user !");
          return OAL_FAIL;
      }
