@@ -18,7 +18,7 @@ if [[ -z "${INPUT_SOURCE}" || ! -f "${INPUT_SOURCE}" ]]; then
     exit 1
 fi
 
-WORK_DIR="${WORK_DIR:-${REPO_ROOT}/build_work}"
+WORK_DIR="${WORK_DIR:-/tmp/k980}"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/out}"
 JOBS="${JOBS:-$(nproc --all)}"
 
@@ -61,12 +61,13 @@ fi
 export PATH="${TC_DIR}/clang/bin:${TC_DIR}/gcc-arm64/bin:${PATH}"
 
 echo "==> [3/6] Cloning & patching Huawei-Dev/android_kernel_huawei_everest (android@17)"
-KERNEL_SRC="${WORK_DIR}/android_kernel_huawei_everest"
+KERNEL_SRC="${WORK_DIR}/k"
 if [[ ! -d "${KERNEL_SRC}/.git" ]]; then
     git clone --depth=1 -b "android@17" \
         https://github.com/Huawei-Dev/android_kernel_huawei_everest.git \
         "${KERNEL_SRC}"
 else
+    rm -rf "${KERNEL_SRC}/out"
     git -C "${KERNEL_SRC}" reset --hard HEAD
     git -C "${KERNEL_SRC}" clean -fd
 fi
@@ -78,7 +79,9 @@ for patch_file in "${REPO_ROOT}/02_kernel_huawei_everest"/000*.patch; do
 done
 
 echo "==> [4/6] Compiling Linux 4.14 Kirin 980 Image (merge_kirin980_defconfig)"
-KOUT="${WORK_DIR}/kernel_out"
+# Use O=out (direct subdirectory of KERNEL_SRC) so Kbuild sets srctree=.. (2 chars),
+# avoiding /bin/sh E2BIG ("Argument list too long") on drivers/hisi/modem's ~1,500 -I flags.
+KOUT="${KERNEL_SRC}/out"
 rm -rf "${KOUT}"
 mkdir -p "${KOUT}"
 
@@ -86,7 +89,7 @@ mkdir -p "${KOUT}"
 # TARGET_KERNEL_LLVM_BINUTILS := false)
 KERNEL_MAKE_ARGS=(
     -C "${KERNEL_SRC}"
-    O="${KOUT}"
+    O=out
     ARCH=arm64
     CC=clang
     HOSTCC=clang
