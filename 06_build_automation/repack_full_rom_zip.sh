@@ -89,5 +89,9 @@ rm -f "${OUT_ZIP_ABS}"
     zip -qry -1 -n .br:.new.dat:.img "${OUT_ZIP_ABS}" .
 )
 
-sha256sum "${OUT_ZIP_ABS}" >> "${OUT_DIR}/SHA256SUMS.txt"
+(
+    cd "${OUT_DIR}"
+    [[ -f "vendor_fixed.img" ]] && sha256sum "vendor_fixed.img" >> SHA256SUMS.txt
+    sha256sum "$(basename "${OUT_ZIP_ABS}")" >> SHA256SUMS.txt
+)
 echo "SUCCESS: Flashable fixed ROM zip created at ${OUT_ZIP_ABS}"

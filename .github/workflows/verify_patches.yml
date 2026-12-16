@@ -1,0 +1,59 @@
+name: Verify Patches & Build Scripts
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  verify-patches:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate shell scripts, Python tools & LF line endings
+        run: |
+          for f in 06_build_automation/*.sh 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 04_sepolicy/vendor/file_contexts; do
+            if grep -q $'\r' "${f}"; then
+              echo "::error::CRLF detected in ${f}"
+              exit 1
+            fi
+          done
+          bash -n 06_build_automation/*.sh
+          python3 -m py_compile \
+            06_build_automation/github_cloud_builder.py \
+            06_build_automation/kernel_img_tool.py \
+            06_build_automation/sdat_tool.py
+
+      - name: Verify Kirin 980 kernel patches apply cleanly
+        run: |
+          git clone --depth=1 -b "android@17" \
+            https://github.com/Huawei-Dev/android_kernel_huawei_everest.git \
+            "${RUNNER_TEMP}/kernel"
+          for p in 02_kernel_huawei_everest/000*.patch; do
+            echo "Checking ${p}..."
+            git -C "${RUNNER_TEMP}/kernel" apply --check "${GITHUB_WORKSPACE}/${p}"
+            git -C "${RUNNER_TEMP}/kernel" apply "${GITHUB_WORKSPACE}/${p}"
+          done
+
+      - name: Verify uniLoader patches apply cleanly
+        run: |
+          git clone --depth=1 -b "k980" \
+            https://github.com/Huawei-Dev/bootable_uniloader.git \
+            "${RUNNER_TEMP}/uniloader"
+          for p in 05_bootable_uniloader/000*.patch; do
+            echo "Checking ${p}..."
+            git -C "${RUNNER_TEMP}/uniloader" apply --check "${GITHUB_WORKSPACE}/${p}"
+            git -C "${RUNNER_TEMP}/uniloader" apply "${GITHUB_WORKSPACE}/${p}"
+          done
