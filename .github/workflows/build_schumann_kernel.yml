@@ -48,7 +48,11 @@ jobs:
           DEST="${RUNNER_TEMP}/input/source.bin"
 
           if [[ -n "${INPUT_URL}" ]]; then
-            if [[ "${INPUT_URL}" == *"drive.google.com"* || "${INPUT_URL}" == *"docs.google.com"* ]]; then
+            if [[ "${INPUT_URL}" == *"mega.nz/"* || "${INPUT_URL}" == *"mega.co.nz/"* ]]; then
+              echo "Mega.nz link detected — downloading & decrypting via mega_dl.py..."
+              python3 -m pip install --break-system-packages -q pycryptodome
+              python3 06_build_automation/mega_dl.py "${INPUT_URL}" "${DEST}"
+            elif [[ "${INPUT_URL}" == *"drive.google.com"* || "${INPUT_URL}" == *"docs.google.com"* ]]; then
               echo "Google Drive link detected — downloading with gdown..."
               python3 -m pip install --break-system-packages -q gdown
               gdown --fuzzy "${INPUT_URL}" -O "${DEST}"
@@ -98,13 +102,11 @@ jobs:
           fi
           ls -lh out/
 
-      - name: Upload workflow artifacts
+      - name: Upload kernel workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: schumann-lineageos24-patched-firmware
+          name: schumann-lineageos24-patched-kernel
           path: |
-            out/lineage-24.0-schumann-FIXED.zip
-            out/vendor_fixed.img
             out/kernel_schumann_enforcing.img
             out/kernel_schumann_permissive.img
             out/SHA256SUMS.txt

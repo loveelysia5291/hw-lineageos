@@ -86,7 +86,7 @@ echo "==> [5/5] Repacking flashable ROM zip -> ${OUT_ZIP_ABS}"
 rm -f "${OUT_ZIP_ABS}"
 (
     cd "${WORK}/rom"
-    zip -qry -1 "${OUT_ZIP_ABS}" .
+    zip -qry -1 -n .br:.new.dat:.img "${OUT_ZIP_ABS}" .
 )
 
 sha256sum "${OUT_ZIP_ABS}" >> "${OUT_DIR}/SHA256SUMS.txt"
