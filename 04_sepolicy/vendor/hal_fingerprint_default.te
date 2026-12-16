@@ -1,0 +1,12 @@
+r_dir_file(hal_fingerprint_default, sysfs_fingerprint)
+allow hal_fingerprint_default sysfs_fingerprint:file rw_file_perms;
+allow hal_fingerprint_default fps_device:chr_file rw_file_perms;
+allowxperm hal_fingerprint_default fps_device:chr_file ioctl { 0x6600-0x66ff };
+
+allow hal_fingerprint_default tee:fd use;
+allow hal_fingerprint_default teecd_device:chr_file rw_file_perms;
+allowxperm hal_fingerprint_default teecd_device:chr_file ioctl { 0x7400-0x74ff };
+
+allow hal_fingerprint_default vendor_fp_log_file:dir create_dir_perms;
+allow hal_fingerprint_default vendor_fp_log_file:file create_file_perms;
+hal_client_domain(hal_fingerprint_default, hal_power)

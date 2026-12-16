@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     Copyright (C) 2026 The LineageOS Project
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <!-- Do not keep FPC/Goodix fingerprint polling active while display is dozing.
+         Power button / wake press re-enables fingerprint auth and avoids the
+         ~10 Hz spurious IRQ / TEE capture_image storm during standby. -->
+    <bool name="config_fingerprintWakeAndUnlock">false</bool>
+</resources>

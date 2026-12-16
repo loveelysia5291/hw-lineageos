@@ -1,0 +1,3 @@
+# Allow LineageOS adbroot coredomain to load vendor-available same_process_hal_file
+# shared libs (/vendor/lib64/libutils.so, libc++.so); exempted in private/domain.te.
+allow adbroot same_process_hal_file:file rx_file_perms;

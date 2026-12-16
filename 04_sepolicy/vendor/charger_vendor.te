@@ -1,0 +1,10 @@
+# Offline charging (android.hardware.health-service.example --charger in charger_vendor domain)
+r_dir_file(charger_vendor, sysfs_hisi_battery)
+allow charger_vendor sysfs_hisi_battery:lnk_file r_file_perms;
+allow charger_vendor sysfs_leds:dir search;
+allow charger_vendor sysfs_leds:lnk_file r_file_perms;
+r_dir_file(charger_vendor, sysfs_hisi_backlight)
+allow charger_vendor sysfs_hisi_backlight:file rw_file_perms;
+allow charger_vendor graphics_device:dir search;
+allow charger_vendor graphics_device:chr_file rw_file_perms;
+allow charger_vendor self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;

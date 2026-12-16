@@ -1,0 +1,11 @@
+# Allow Settings (com.android.settings) to query Audio HAL and read ZRAM stats
+hal_client_domain(system_app, hal_audio)
+r_dir_file(system_app, sysfs_zram)
+
+# Silence benign ServiceManager enumeration probes in Settings -> Developer Options
+# (explicitly excluded / neverallowed for system_app in AOSP system_suspend.te & traced.te)
+dontaudit system_app {
+    system_suspend_control_service
+    system_suspend_control_internal_service
+    tracingproxy_service
+}:service_manager find;

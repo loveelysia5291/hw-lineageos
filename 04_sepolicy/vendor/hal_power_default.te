@@ -1,0 +1,3 @@
+allow hal_power_default device_latency:chr_file rw_file_perms;
+r_dir_file(hal_power_default, sysfs_pg)
+allow hal_power_default sysfs_pg:file rw_file_perms;

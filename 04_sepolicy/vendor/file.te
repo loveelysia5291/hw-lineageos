@@ -1,0 +1,7 @@
+# Dedicated sysfs/device/data types for Kirin 980 HALs and Hi1103 connectivity
+type sysfs_hi110x, fs_type, sysfs_type;
+type sysfs_hisi_vibrator, fs_type, sysfs_type;
+type sysfs_hisi_backlight, fs_type, sysfs_type;
+type sysfs_rpc_sensor, fs_type, sysfs_type;
+type smartpakit_device, dev_type;
+type vendor_fp_log_file, file_type, data_file_type;

@@ -1,0 +1,7 @@
+# Kirin 980 sysfs labels replacing raw u:object_r:sysfs:s0 fallbacks seen in logcat
+genfscon sysfs /devices/platform/fingerprint                 u:object_r:sysfs_fingerprint:s0
+genfscon sysfs /devices/platform/battery/power_supply        u:object_r:sysfs_hisi_battery:s0
+genfscon sysfs /devices/platform/hisi_vibrator@fff34000/leds u:object_r:sysfs_hisi_vibrator:s0
+genfscon sysfs /devices/platform/hisi_fb.2097153/leds        u:object_r:sysfs_hisi_backlight:s0
+genfscon sysfs /devices/virtual/sensors/rpc_sensor         u:object_r:sysfs_rpc_sensor:s0
+genfscon sysfs /hi110x_ps                                   u:object_r:sysfs_hi110x:s0

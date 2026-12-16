@@ -1,0 +1,3 @@
+# Public sysfs types shared between core (system_server/init) and vendor genfs_contexts
+type sysfs_fingerprint, fs_type, sysfs_type;
+type sysfs_hisi_battery, fs_type, sysfs_type;

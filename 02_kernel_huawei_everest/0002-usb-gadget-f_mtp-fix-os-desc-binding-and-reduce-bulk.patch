@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Wed, 16 Dec 2026 15:05:00 +0800
+Subject: [PATCH 2/6] usb: gadget: f_mtp: fix OS descriptor binding and reduce bulk buffer pressure
+
+1. Set f->os_desc_table[0].if_id = id during mtp_function_bind() so
+   composite.c binds Microsoft OS Descriptors to the allocated MTP/PTP
+   interface number rather than interface 0 when combined with other
+   functions.
+2. Pre-populate fi_mtp->mtp_ext_compat_id with "MTP" / "PTP" and match
+   either bRequest == 1 or cdev->b_vendor_code exclusively for wIndex == 4
+   (Extended Compat ID), avoiding corrupting Extended Properties (wIndex == 5).
+3. Reduce MTP_BULK_BUFFER_SIZE from 1 MiB (order-8 contiguous allocation x16)
+   to 64 KiB (order-4), eliminating memory compaction stalls on USB plug-in
+   while saturating SuperSpeed bulk bursts.
+4. Rate-limit unknown control request logs in hw_controlrequest_handle.c.
+---
+diff --git a/drivers/usb/gadget/function/function-hisi/f_mtp.c b/drivers/usb/gadget/function/function-hisi/f_mtp.c
+--- a/drivers/usb/gadget/function/function-hisi/f_mtp.c
++++ b/drivers/usb/gadget/function/function-hisi/f_mtp.c
+@@ -43,7 +43,8 @@
+ #ifdef CONFIG_DEC_USB
+ #define MTP_BULK_BUFFER_SIZE       32768
+ #else
+-#define MTP_BULK_BUFFER_SIZE       1048576
++/* Avoid 1 MiB order-8 contiguous kmalloc pressure; 64 KiB preserves max SS burst. */
++#define MTP_BULK_BUFFER_SIZE       65536
+ #endif
+ #define MTP_BULK_DEFAULT_BUFFER_SIZE       16384
+ #define INTR_BUFFER_SIZE           28
+@@ -1184,9 +1185,11 @@
+ 		DBG(cdev, "vendor request: %d index: %d value: %d length: %d\n",
+ 			ctrl->bRequest, w_index, w_value, w_length);
+ 
+-		if (ctrl->bRequest == 1
++		/* wIndex == 4 is MS OS Extended Compat ID; do not reply with it for wIndex == 5 */
++		if ((ctrl->bRequest == 1 ||
++		     (cdev->use_os_string && ctrl->bRequest == cdev->b_vendor_code))
+ 				&& (ctrl->bRequestType & USB_DIR_IN)
+-				&& (w_index == 4 || w_index == 5)) {
++				&& (w_index == 4)) {
+ 			value = (w_length < sizeof(mtp_ext_config_desc) ?
+ 					w_length : sizeof(mtp_ext_config_desc));
+ 			memcpy(cdev->req->buf, &mtp_ext_config_desc, value);
+@@ -1283,6 +1286,7 @@
+ 		if (!f->os_desc_table)
+ 			return -ENOMEM;
+ 		f->os_desc_n = 1;
++		f->os_desc_table[0].if_id = id;
+ 		f->os_desc_table[0].os_desc = &fi_mtp->mtp_os_desc;
+ 	}
+ 
+@@ -1554,10 +1558,14 @@
+ 	fi_mtp->func_inst.set_inst_name = mtp_set_inst_name;
+ 	fi_mtp->func_inst.free_func_inst = mtp_free_inst;
+ 
++	if (mtp_config)
++		memcpy(fi_mtp->mtp_ext_compat_id, "MTP", 3);
++	else
++		memcpy(fi_mtp->mtp_ext_compat_id, "PTP", 3);
+ 	fi_mtp->mtp_os_desc.ext_compat_id = fi_mtp->mtp_ext_compat_id;
+ 	INIT_LIST_HEAD(&fi_mtp->mtp_os_desc.ext_prop);
+ 	descs[0] = &fi_mtp->mtp_os_desc;
+-	names[0] = "MTP";
++	names[0] = mtp_config ? "MTP" : "PTP";
+ 
+ 	if (mtp_config) {
+ 		ret = mtp_setup_configfs(fi_mtp);
+diff --git a/drivers/huawei_platform/hwusb/hw_gadget/hw_controlrequest_handle.c b/drivers/huawei_platform/hwusb/hw_gadget/hw_controlrequest_handle.c
+--- a/drivers/huawei_platform/hwusb/hw_gadget/hw_controlrequest_handle.c
++++ b/drivers/huawei_platform/hwusb/hw_gadget/hw_controlrequest_handle.c
+@@ -38,8 +38,8 @@
+ 			break;
+ 
+ 		default:
+-			pr_warn("invalid control req%02x.%02x v%04x i%04x l%d\n",
+-				ctrl->bRequestType, ctrl->bRequest,    w_value, w_index, w_length);
++			pr_warn_ratelimited("invalid control req%02x.%02x v%04x i%04x l%d\n",
++				ctrl->bRequestType, ctrl->bRequest, w_value, w_index, w_length);
+ 			break;
+ 		}
+ 		break;
+@@ -75,7 +75,7 @@
+ 
+ 	default:
+ unknown:
+-		pr_warn("invalid control req%02x.%02x v%04x i%04x l%d\n",
++		pr_warn_ratelimited("invalid control req%02x.%02x v%04x i%04x l%d\n",
+ 			ctrl->bRequestType, ctrl->bRequest, w_value, w_index, w_length);
+ 		break;
+ 	}

@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Wed, 16 Dec 2026 15:00:00 +0800
+Subject: [PATCH] zygote: optional fallback to break silently on capabilities above kernel max
+
+NOTE: Official LineageOS 24 resolves Chrome/WebView AppZygote crashes on
+Linux 4.9/4.14 kernels by merging Gerrit 508795 ("UPSTREAM: capabilities:
+Introduce CAP_CHECKPOINT_RESTORE") into the kernel (included as
+02_kernel_huawei_everest/0001-UPSTREAM-capabilities-Introduce-CAP_CHECKPOINT_RESTO.patch).
+
+Once kernel patch 0001 is applied, this userspace patch is optional. If
+applied as defense-in-depth, break out of the ascending capability loop on
+the first EINVAL without emitting per-spawn logcat warnings.
+---
+diff --git a/zygote/src/child_process.rs b/zygote/src/child_process.rs
+--- a/zygote/src/child_process.rs
++++ b/zygote/src/child_process.rs
+@@ -79,12 +79,22 @@
+             .expect("Failed to store additive capabilities");
+     }
+ 
+-    // Drop capabilities bounding set if requested
++    // Drop capabilities bounding set if requested.
++    // Note: Official LineageOS 24 fixes CAP_CHECKPOINT_RESTORE (40) in the kernel via
++    // Gerrit 508795. Keep a silent InvalidInput (EINVAL) guard as zero-overhead fallback
++    // for older kernels whose CAP_LAST_CAP < Bionic's CAP_LAST_CAP.
+     if let Some(cap_bound) = spawn_params.cap_bound {
+         for flag in cap_bound.complement().iter() {
+             let cap = Capability::try_from(flag.bits().trailing_zeros()).unwrap();
+-            if cap::cap_within_bound(cap).expect("Failed to check capability bound") {
+-                cap::cap_drop_bound(cap).expect("Failed to drop capability bound");
++            match cap::cap_within_bound(cap) {
++                Ok(true) => match cap::cap_drop_bound(cap) {
++                    Ok(()) => {}
++                    Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => break,
++                    Err(err) => panic!("Failed to drop capability bound: {err}"),
++                },
++                Ok(false) => {}
++                Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => break,
++                Err(err) => panic!("Failed to check capability bound: {err}"),
+             }
+         }
+     }

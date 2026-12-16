@@ -1,0 +1,7 @@
+allow hi110x_daemon hci_attach_dev:chr_file rw_file_perms;
+allowxperm hi110x_daemon hci_attach_dev:chr_file ioctl { 0x5400-0x54ff };
+
+r_dir_file(hi110x_daemon, sysfs_hi110x)
+allow hi110x_daemon sysfs_hi110x:file rw_file_perms;
+allow hi110x_daemon hi110x_data_file:dir create_dir_perms;
+allow hi110x_daemon hi110x_data_file:file create_file_perms;

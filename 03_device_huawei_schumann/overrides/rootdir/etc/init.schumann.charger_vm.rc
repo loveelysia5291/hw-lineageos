@@ -1,0 +1,19 @@
+# Copyright (C) 2026 The LineageOS Project
+# SPDX-License-Identifier: Apache-2.0
+#
+# Kirin 980 (schumann) balanced VM watermarks (avoiding aggressive kswapd/zram
+# CPU thrashing while preventing 600+ ms ION direct-reclaim stalls) and offline
+# charger DDR devfreq power-save initialization.
+
+on post-fs-data
+    # ~38 MiB order-0 free buffer headroom without waking kswapd excessively
+    write /proc/sys/vm/min_free_kbytes 16384
+    write /proc/sys/vm/watermark_scale_factor 50
+    write /proc/sys/vm/extra_free_kbytes 12288
+
+on charger
+    write /sys/class/devfreq/ddrfreq/min_freq 0
+    write /sys/class/devfreq/ddrfreq/max_freq 0
+    write /sys/class/devfreq/ddrfreq_latency/min_freq 0
+    write /sys/class/devfreq/ddrfreq_latency/max_freq 0
+    class_start charger

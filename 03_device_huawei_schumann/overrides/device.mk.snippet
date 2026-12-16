@@ -1,0 +1,12 @@
+# Offline charger graphic assets required by android.hardware.health-service.example (--charger)
+PRODUCT_PACKAGES += \
+    charger_res_images_vendor \
+    init.schumann.charger_vm.rc
+
+# Ensure device/huawei/kirin980 includes the updated init.usb.kirin980.rc and
+# ueventd.kirin980.rc (with /dev/graphics/fb0 0660 system graphics), and verify
+# init.kirin980.rc does NOT run legacy 'service vendor.charger /vendor/bin/hw_charger'
+# or 'setprop sys.usb.configfs 0' under 'on charger'.
+# Overlay:
+DEVICE_PACKAGE_OVERLAYS += \
+    $(LOCAL_PATH)/overlay-lineage

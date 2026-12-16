@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Wed, 16 Dec 2026 15:35:00 +0800
+Subject: [PATCH] hi3660: reference fixes for SELinux enforcing, MTP os_desc, charger, sf sync, and fp doze
+
+Reference device-tree patch against device/huawei/hi3660 (port equivalent
+changes into device/huawei/kirin980 and device/huawei/schumann):
+1. Remove androidboot.selinux=permissive and SELINUX_IGNORE_NEVERALLOWS := true
+   so the ROM boots in SELinux Enforcing mode with neverallow validation enabled.
+2. Enable configfs Microsoft OS Descriptors (os_desc/use=1, compatible_id)
+   and distinct VID/PID pairs for mtp, mtp,adb, ptp, and ptp,adb.
+3. Grant system/graphics access to /dev/graphics/fb0 in ueventd for
+   android.hardware.health-service.example --charger, switch legacy
+   init.svc.vendor.charger trigger to 'on charger', and include
+   charger_res_images_vendor.
+4. Enable SurfaceFlinger sync framework (hisi_fb_buf_sync) so Gralloc/ION
+   buffers release immediately instead of accumulating 250+ MB and stalling.
+5. Disable config_fingerprintWakeAndUnlock during doze to eliminate standby drain.
+---
+diff --git a/BoardConfigCommon.mk b/BoardConfigCommon.mk
+--- a/BoardConfigCommon.mk
++++ b/BoardConfigCommon.mk
+@@ -57,7 +57,6 @@
+ BOARD_SECOND_OFFSET := 0x00e88000
+ BOARD_BOOT_HEADER_VERSION := 1
+ BOARD_KERNEL_CMDLINE := loglevel=4 initcall_debug=n page_tracker=on slub_min_objects=16 unmovable_isolate1=2:192M,3:224M,4:256M printktimer=0xfff0a000,0x534,0x538
+-BOARD_KERNEL_CMDLINE += androidboot.selinux=permissive
+ BOARD_KERNEL_CMDLINE += androidboot.init_fatal_reboot_target=recovery
+ BOARD_KERNEL_CMDLINE += androidboot.super_partition=system
+ BOARD_MKBOOTIMG_ARGS := --kernel_offset $(BOARD_KERNEL_OFFSET) --ramdisk_offset $(BOARD_RAMDISK_OFFSET) --second_offset $(BOARD_SECOND_OFFSET) --tags_offset $(BOARD_KERNEL_TAGS_OFFSET) --header_version $(BOARD_BOOT_HEADER_VERSION)
+@@ -145,8 +144,7 @@
+ BOARD_ROOT_EXTRA_FOLDERS += \
+     sec_storage
+ 
+-# SEPolicy
+-SELINUX_IGNORE_NEVERALLOWS := true
++# SEPolicy (Enforcing, neverallow-clean)
+ BOARD_VENDOR_SEPOLICY_DIRS += $(COMMON_PATH)/sepolicy/vendor
+ PRODUCT_PRIVATE_SEPOLICY_DIRS += $(COMMON_PATH)/sepolicy/private
+ 
+diff --git a/common.mk b/common.mk
+--- a/common.mk
++++ b/common.mk
+@@ -140,7 +140,8 @@
+ PRODUCT_PACKAGES += \
+     android.hardware.health-service.example \
+     android.hardware.health-service.example_recovery \
+-    android.hardware.health@2.1.vendor
++    android.hardware.health@2.1.vendor \
++    charger_res_images_vendor
+ 
+ # HIDL
+ PRODUCT_ENFORCE_VINTF_MANIFEST_OVERRIDE := true
+diff --git a/overlay-lineage/lineage-sdk/lineage/res/res/values/config.xml b/overlay-lineage/lineage-sdk/lineage/res/res/values/config.xml
+--- a/overlay-lineage/lineage-sdk/lineage/res/res/values/config.xml
++++ b/overlay-lineage/lineage-sdk/lineage/res/res/values/config.xml
+@@ -65,4 +65,6 @@
+     
+         <!-- Whether device has screen with higher aspect ratio -->
+     <bool name="config_haveHigherAspectRatioScreen">true</bool>
++    <!-- Keep fingerprint active only while interactive/display on; avoids doze IRQ drain on Kirin FPC/goodix -->
++    <bool name="config_fingerprintWakeAndUnlock">false</bool>
+ </resources>
+diff --git a/rootdir/etc/init.hi3660.rc b/rootdir/etc/init.hi3660.rc
+--- a/rootdir/etc/init.hi3660.rc
++++ b/rootdir/etc/init.hi3660.rc
+@@ -1241,7 +1241,7 @@
+     # Power
+     setprop vendor.powerhal.init 1
+     
+-on property:init.svc.vendor.charger=running
++on charger
+     # Lock to lowest frequency on charger mode
+     write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor powersave
+     write /sys/devices/system/cpu/cpu4/cpufreq/scaling_governor powersave
+@@ -1316,8 +1316,7 @@
+     chmod 0440 /sys/devices/platform/huawei_batt_info/official
+     chown system system /sys/devices/platform/huawei_batt_info/official
+ 
+-    setprop sys.usb.configfs 0
+-    setprop persist.sys.usb.config mass_storage
++    # Keep USB configfs enabled; do not force legacy mass_storage in charger mode
+     class_start charger
+ 
+ on data_ready
+@@ -1371,12 +1370,8 @@
+     writepid /dev/cpuset/system-background/tasks /dev/stune/system-background/tasks /dev/blkio/system-background/tasks
+     disabled
+     
+-service vendor.charger /vendor/bin/hw_charger -p
+-    class charger
+-    user root
+-    group root system
+-    capabilities SYS_BOOT
+-    seclabel u:r:charger:s0
++# Handled by AOSP/LineageOS health AIDL charger mode (android.hardware.health-service.example --charger).
++# Do not spawn legacy EMUI hw_charger or force u:r:charger:s0 from vendor init.
+     
+ service hivwserver /vendor/bin/hivwserver
+     class vowifi
+diff --git a/rootdir/etc/init.usb.hi3660.rc b/rootdir/etc/init.usb.hi3660.rc
+--- a/rootdir/etc/init.usb.hi3660.rc
++++ b/rootdir/etc/init.usb.hi3660.rc
+@@ -74,6 +74,9 @@
+ 
+ on property:sys.usb.config=none && property:sys.usb.configfs=1
+     write /config/usb_gadget/g1/os_desc/use 0
++
++on property:sys.usb.config=adb && property:sys.usb.configfs=1
++    write /config/usb_gadget/g1/os_desc/use 0
+     stop hdbd
+     setprop sys.usb.ffs_hdb.ready 0
+     write /sys/devices/virtual/android_usb/android0/port_mode 1
+@@ -86,25 +89,41 @@
+     write /sys/devices/virtual/android_usb/android0/port_mode 2
+ 
+ on property:sys.usb.config=mtp && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idVendor 0x12d1
+-    write /config/usb_gadget/g1/idProduct 0x107e
++    write /config/usb_gadget/g1/os_desc/use 1
++    write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
++    write /config/usb_gadget/g1/os_desc/qw_sign "MSFT100"
++    write /config/usb_gadget/g1/functions/mtp.gs0/os_desc/interface.MTP/compatible_id "MTP"
++    write /config/usb_gadget/g1/idVendor 0x18d1
++    write /config/usb_gadget/g1/idProduct 0x4ee1
+     write /sys/devices/virtual/android_usb/android0/port_mode 3
+ 
+ on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idVendor 0x12d1
+-    write /config/usb_gadget/g1/idProduct 0x107e
++    write /config/usb_gadget/g1/os_desc/use 1
++    write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
++    write /config/usb_gadget/g1/os_desc/qw_sign "MSFT100"
++    write /config/usb_gadget/g1/functions/mtp.gs0/os_desc/interface.MTP/compatible_id "MTP"
++    write /config/usb_gadget/g1/idVendor 0x18d1
++    write /config/usb_gadget/g1/idProduct 0x4ee2
+ 
+ on property:sys.usb.ffs.ready=1 && property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1
+     write /sys/devices/virtual/android_usb/android0/port_mode 4
+ 
+ on property:sys.usb.config=ptp && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idVendor 0x12d1
+-    write /config/usb_gadget/g1/idProduct 0x107e
++    write /config/usb_gadget/g1/os_desc/use 1
++    write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
++    write /config/usb_gadget/g1/os_desc/qw_sign "MSFT100"
++    write /config/usb_gadget/g1/functions/ptp.gs1/os_desc/interface.PTP/compatible_id "PTP"
++    write /config/usb_gadget/g1/idVendor 0x18d1
++    write /config/usb_gadget/g1/idProduct 0x4ee5
+     write /sys/devices/virtual/android_usb/android0/port_mode 5
+ 
+ on property:sys.usb.config=ptp,adb && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idVendor 0x12d1
+-    write /config/usb_gadget/g1/idProduct 0x107e
++    write /config/usb_gadget/g1/os_desc/use 1
++    write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
++    write /config/usb_gadget/g1/os_desc/qw_sign "MSFT100"
++    write /config/usb_gadget/g1/functions/ptp.gs1/os_desc/interface.PTP/compatible_id "PTP"
++    write /config/usb_gadget/g1/idVendor 0x18d1
++    write /config/usb_gadget/g1/idProduct 0x4ee6
+ 
+ on property:sys.usb.ffs.ready=1 && property:sys.usb.config=ptp,adb && property:sys.usb.configfs=1
+     write /sys/devices/virtual/android_usb/android0/port_mode 6
+diff --git a/rootdir/etc/ueventd.hi3660.rc b/rootdir/etc/ueventd.hi3660.rc
+--- a/rootdir/etc/ueventd.hi3660.rc
++++ b/rootdir/etc/ueventd.hi3660.rc
+@@ -1,5 +1,6 @@
+ /dev/ion                			0664 system system
+ /dev/mali0              			0666 system system
++/dev/graphics/fb0       			0660 system graphics
+ /dev/graphics/fb2       			0660 system system
+ /dev/rpmsg-hisi0        			0600 media media
+ /dev/memory_throughput				0660 system system
+diff --git a/vendor.prop b/vendor.prop
+--- a/vendor.prop
++++ b/vendor.prop
+@@ -68,7 +68,7 @@
+ debug.sf.disable_client_composition_cache=1
+ debug.sf.predict_hwc_composition_strategy=0
+ ro.surface_flinger.max_frame_buffer_acquired_buffers=3
+-ro.surface_flinger.running_without_sync_framework=true
++ro.surface_flinger.running_without_sync_framework=false
+ ro.surface_flinger.enable_frame_rate_override=false
+ service.sf.prime_shader_cache=0
+ 

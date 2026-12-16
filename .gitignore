@@ -1,0 +1,6 @@
+build_work/
+out/
+__pycache__/
+*.pyc
+*.pyo
+06_build_automation/input/*.zip

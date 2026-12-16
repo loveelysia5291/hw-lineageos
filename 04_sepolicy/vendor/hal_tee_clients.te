@@ -1,0 +1,11 @@
+# Keymaster, Gatekeeper, and TEE daemon /dev/tc_ns_client ioctl & fd use
+allow hal_keymaster_default tee:fd use;
+allow hal_keymaster_default teecd_device:chr_file rw_file_perms;
+allowxperm hal_keymaster_default teecd_device:chr_file ioctl { 0x7400-0x74ff };
+
+allow hal_gatekeeper_default tee:fd use;
+allow hal_gatekeeper_default teecd_device:chr_file rw_file_perms;
+allowxperm hal_gatekeeper_default teecd_device:chr_file ioctl { 0x7400-0x74ff };
+
+allow tee teecd_device:chr_file rw_file_perms;
+allowxperm tee teecd_device:chr_file ioctl { 0x7400-0x74ff };

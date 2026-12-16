@@ -1,0 +1,2 @@
+# Allow framework fingerprint navigation reader without exposing raw generic sysfs
+r_dir_file(system_server, sysfs_fingerprint)

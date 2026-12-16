@@ -1,0 +1,7 @@
+allow hal_audio_default smartpakit_device:chr_file rw_file_perms;
+allowxperm hal_audio_default smartpakit_device:chr_file ioctl { 0x4d00-0x4dff };
+
+r_dir_file(hal_audio_default, sysfs_hisi_battery)
+r_dir_file(hal_audio_default, sysfs_rpc_sensor)
+allow hal_audio_default sysfs_rpc_sensor:file rw_file_perms;
+allow hal_audio_default self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;

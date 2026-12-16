@@ -1,0 +1,240 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Wed, 16 Dec 2026 15:15:00 +0800
+Subject: [PATCH 4/6] wifi: hi1103: support AOSP android_wifi_priv_cmd ABI and trim sleep wakelock
+
+1. Standard 64-bit AOSP wpa_supplicant passes struct android_wifi_priv_cmd
+   { char *buf; int used_len; int total_len; }, whereas hi1103 expected
+   { uint32 total_len; uint32 used_len; uint8 inline[]; } at ifr_data + 8.
+   Every SETSUSPENDMODE 1/0, RXFILTER, and BTCOEXMODE ioctl failed, preventing
+   firmware DTIM/multicast filtering during screen-off standby.
+   Support both ABIs safely via wal_priv_cmd_read_hdr() (checking 64-bit AOSP
+   pointers before legacy inline headers).
+2. Trim wlan_pm_sleep_work_etc() deepsleep_wakelock timeout from 500 ms on >0
+   packets to 100 ms on >10 packets so single ARP/multicast frames do not
+   block AP deep sleep.
+---
+diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.h b/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.h
+--- a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.h
++++ b/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.h
+@@ -305,6 +305,13 @@
+     oal_uint8    *puc_buf;
+ }wal_wifi_priv_cmd_stru;
+ 
++/* Standard AOSP wpa_supplicant android_wifi_priv_cmd layout */
++typedef struct wal_aosp_wifi_priv_cmd {
++    oal_uint8 __user *puc_buf;
++    oal_int32         l_used_len;
++    oal_int32         l_total_len;
++} wal_aosp_wifi_priv_cmd_stru;
++
+ typedef struct
+ {
+     oal_int8                           *pc_name;        /* ?????????????? */
+diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c b/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c
+--- a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c
++++ b/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c
+@@ -5392,6 +5392,61 @@
+ }
+ 
+ 
++OAL_STATIC oal_int32 wal_priv_cmd_read_hdr(oal_ifreq_stru *pst_ifr, wal_wifi_priv_cmd_stru *pst_priv_cmd, oal_uint8 __user **ppuc_user_buf)
++{
++    wal_wifi_priv_cmd_stru      st_hw_cmd;
++    wal_aosp_wifi_priv_cmd_stru st_aosp_cmd;
++
++    if (OAL_ANY_NULL_PTR3(pst_ifr, pst_priv_cmd, ppuc_user_buf) || (OAL_PTR_NULL == pst_ifr->ifr_data)) {
++        return -OAL_EINVAL;
++    }
++
++    if (oal_copy_from_user((oal_uint8 *)&st_hw_cmd, pst_ifr->ifr_data, sizeof(st_hw_cmd))) {
++        return -OAL_EINVAL;
++    }
++
++    /*
++     * Check AOSP android_wifi_priv_cmd { char *buf; int used_len; int total_len; }
++     * BEFORE legacy Huawei inline { uint32 total_len; uint32 used_len; uint8 inline[]; }
++     * so page-aligned 64-bit user pointers (low32 <= MAX_PRIV_CMD_SIZE) are not
++     * misclassified as legacy inline headers.
++     */
++    if (EOK != memcpy_s(&st_aosp_cmd, sizeof(st_aosp_cmd), &st_hw_cmd, sizeof(st_aosp_cmd))) {
++        return -OAL_EFAIL;
++    }
++    if ((unsigned long)st_aosp_cmd.puc_buf >= 0x10000UL &&
++        st_aosp_cmd.l_total_len > 0 && st_aosp_cmd.l_total_len <= MAX_PRIV_CMD_SIZE &&
++        st_aosp_cmd.l_used_len >= 0 && st_aosp_cmd.l_used_len <= MAX_PRIV_CMD_SIZE) {
++        pst_priv_cmd->ul_total_len = (oal_uint32)st_aosp_cmd.l_total_len;
++        pst_priv_cmd->ul_used_len  = (oal_uint32)st_aosp_cmd.l_used_len;
++        pst_priv_cmd->puc_buf      = OAL_PTR_NULL;
++        *ppuc_user_buf = st_aosp_cmd.puc_buf;
++        return OAL_SUCC;
++    }
++
++    if (st_hw_cmd.ul_total_len > 0 && st_hw_cmd.ul_total_len <= MAX_PRIV_CMD_SIZE &&
++        st_hw_cmd.ul_used_len <= st_hw_cmd.ul_total_len) {
++        *pst_priv_cmd = st_hw_cmd;
++        *ppuc_user_buf = (oal_uint8 __user *)pst_ifr->ifr_data + 8;
++        return OAL_SUCC;
++    }
++
++    OAM_ERROR_LOG1(0, OAM_SF_ANY, "{wal_priv_cmd_read_hdr::too long or zero private command. len:%d. }\r\n",
++                   (oal_int32)st_hw_cmd.ul_total_len);
++    return -OAL_EINVAL;
++}
++
++OAL_STATIC oal_uint8 __user *wal_priv_cmd_user_buf(oal_ifreq_stru *pst_ifr)
++{
++    wal_wifi_priv_cmd_stru st_priv_cmd;
++    oal_uint8 __user *puc_user_buf = OAL_PTR_NULL;
++
++    if (wal_priv_cmd_read_hdr(pst_ifr, &st_priv_cmd, &puc_user_buf) == OAL_SUCC) {
++        return puc_user_buf;
++    }
++    return (oal_uint8 __user *)pst_ifr->ifr_data + 8;
++}
++
+ OAL_STATIC oal_int32 wal_ioctl_judge_input_param_length_etc(wal_wifi_priv_cmd_stru st_priv_cmd, oal_uint32 ul_cmd_length, oal_uint16 us_adjust_val)
+ {
+     /* ????+1?? ?????????????????????????????????? */
+@@ -5688,7 +5743,7 @@
+         return -OAL_EFAIL;
+     }
+ 
+-    oal_copy_to_user(pst_ifr->ifr_data + 8, &uc_current_bandwidth, OAL_SIZEOF(oal_uint8));
++    oal_copy_to_user(wal_priv_cmd_user_buf(pst_ifr), &uc_current_bandwidth, OAL_SIZEOF(oal_uint8));
+ 
+     return OAL_SUCC;
+ }
+@@ -5705,7 +5760,7 @@
+ 
+     uc_val = (oal_uint8)l_priv_value;
+ 
+-    oal_copy_to_user(pst_ifr->ifr_data + 8, &uc_val, OAL_SIZEOF(oal_uint8));
++    oal_copy_to_user(wal_priv_cmd_user_buf(pst_ifr), &uc_val, OAL_SIZEOF(oal_uint8));
+ 
+     return OAL_SUCC;
+ }
+@@ -5873,7 +5928,7 @@
+             return -OAL_EFAIL;
+         }
+ 
+-        if(oal_copy_to_user(pst_ifr->ifr_data+8, pc_cmd, 2*OAL_SIZEOF(oal_uint32)))
++        if(oal_copy_to_user(wal_priv_cmd_user_buf(pst_ifr), pc_cmd, 2*OAL_SIZEOF(oal_uint32)))
+         {
+             OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_GET_NRCOEX_INFO Failed to copy ioctl_data to user !");
+             return -OAL_EFAIL;
+@@ -5891,6 +5946,7 @@
+ {
+ #if (_PRE_MULTI_CORE_MODE_OFFLOAD_DMAC == _PRE_MULTI_CORE_MODE)
+     wal_wifi_priv_cmd_stru  st_priv_cmd;
++    oal_uint8 __user *puc_user_buf  = OAL_PTR_NULL;
+     oal_int8    *pc_command         = OAL_PTR_NULL;
+     oal_int32    l_ret              = 0;
+     oal_int32    l_value;
+@@ -5923,16 +5979,9 @@
+         return OAL_SUCC;
+     }
+ #endif //#ifdef _PRE_WLAN_FEATURE_DFR
+-    if (oal_copy_from_user((oal_uint8 *)&st_priv_cmd, pst_ifr->ifr_data, sizeof(wal_wifi_priv_cmd_stru)))
+-    {
+-        l_ret = -OAL_EINVAL;
+-        return l_ret;
+-    }
+-
+-    if (st_priv_cmd.ul_total_len > MAX_PRIV_CMD_SIZE || st_priv_cmd.ul_total_len < 0)
+-    {
+-        OAM_ERROR_LOG1(0, OAM_SF_ANY, "{wal_vendor_priv_cmd_etc::too long or zero private command. len:%d. }\r\n", st_priv_cmd.ul_total_len);
+-        l_ret = -OAL_EINVAL;
++    l_ret = wal_priv_cmd_read_hdr(pst_ifr, &st_priv_cmd, &puc_user_buf);
++    if (l_ret != OAL_SUCC)
++    {
+         return l_ret;
+     }
+ 
+@@ -5949,7 +5998,7 @@
+     /* ????wpa_supplicant ?????????????? */
+     memset_s(pc_command, (oal_uint32)(st_priv_cmd.ul_total_len + 5), 0, (oal_uint32)(st_priv_cmd.ul_total_len + 5));
+ 
+-    l_ret = (oal_int32)oal_copy_from_user(pc_command, pst_ifr->ifr_data + 8, (oal_uint32)(st_priv_cmd.ul_total_len));
++    l_ret = (oal_int32)oal_copy_from_user(pc_command, puc_user_buf, (oal_uint32)(st_priv_cmd.ul_total_len));
+     if (l_ret != 0)
+     {
+         OAM_ERROR_LOG0(0, OAM_SF_ANY, "{wal_vendor_priv_cmd_etc::oal_copy_from_user: -OAL_EFAIL }\r\n");
+@@ -6127,7 +6176,7 @@
+                                  CMD_CAPA_DBDC_NOT_SUPP, CMD_CAPA_DBDC_NOT_SUPP_LEN);
+ #endif
+ 
+-        l_ret = oal_copy_to_user(pst_ifr->ifr_data+8, pc_command, ret_len);
++        l_ret = oal_copy_to_user(puc_user_buf, pc_command, ret_len);
+         if (OAL_UNLIKELY(OAL_SUCC != l_ret))
+         {
+             OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_GET_CAPA_DBDC Failed to copy ioctl_data to user !");
+@@ -6228,7 +6277,7 @@
+         /* ????ht40?????? */
+         *pc_command = wlan_customize_etc.uc_disable_capab_2ght40;
+ 
+-        if(oal_copy_to_user(pst_ifr->ifr_data+8, pc_command, (oal_uint32)(st_priv_cmd.ul_total_len)))
++        if(oal_copy_to_user(puc_user_buf, pc_command, (oal_uint32)(st_priv_cmd.ul_total_len)))
+         {
+             OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc: Failed to copy ioctl_data to user !");
+             oal_free(pc_command);
+@@ -6267,7 +6316,7 @@
+         pl_value  = (oal_int32 *)pc_command;
+         *pl_value = l_value;
+ 
+-        if(oal_copy_to_user(pst_ifr->ifr_data+8, pc_command, (oal_uint32)(st_priv_cmd.ul_total_len)))
++        if(oal_copy_to_user(puc_user_buf, pc_command, (oal_uint32)(st_priv_cmd.ul_total_len)))
+         {
+             OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_VOWIFi_GET_MODE Failed to copy ioctl_data to user !");
+             oal_free(pc_command);
+@@ -6294,7 +6343,7 @@
+ 
+         OAM_WARNING_LOG1(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc::CMD_GET_WIFI_PRVI_FEATURE_CAPABILITY = [%x]!",*pl_value);
+ 
+-        if(oal_copy_to_user(pst_ifr->ifr_data+8, pc_command, (oal_uint32)(st_priv_cmd.ul_total_len)))
++        if(oal_copy_to_user(puc_user_buf, pc_command, (oal_uint32)(st_priv_cmd.ul_total_len)))
+         {
+             OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_GET_WIFI_PRVI_FEATURE_CAPABILITY Failed to copy ioctl_data to user !");
+             oal_free(pc_command);
+@@ -6319,7 +6368,7 @@
+         pc_command[ret_len] = '\0';
+         l_memcpy_ret += memcpy_s(pc_command, (oal_uint32)(ret_len + 1),
+                                  CMD_VOWIFI_IS_SUPPORT_REPLY, CMD_VOWIFI_IS_SUPPORT_REPLY_LEN);
+-        if(oal_copy_to_user(pst_ifr->ifr_data+8, pc_command, ret_len))
++        if(oal_copy_to_user(puc_user_buf, pc_command, ret_len))
+         {
+             OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_VOWIFI_IS_SUPPORT Failed to copy ioctl_data to user !");
+             oal_free(pc_command);
+@@ -17623,7 +17672,7 @@
+         OAM_ERROR_LOG0(0, OAM_SF_CFG, "wal_ioctl_get_psm_stat: stat len is 0!");
+         return OAL_FAIL;
+     }
+-    if (oal_copy_to_user(pst_ifr->ifr_data+8, puc_stat, ul_stat_len)) {
++    if (oal_copy_to_user(puc_user_buf, puc_stat, ul_stat_len)) {
+         OAM_ERROR_LOG0(0, OAM_SF_CFG, "wal_ioctl_get_psm_stat: Failed to copy ioctl_data to user !");
+         return OAL_FAIL;
+     }
+diff --git a/drivers/connectivity/hi11xx/hi1103/platform/pm/plat_pm_wlan.h b/drivers/connectivity/hi11xx/hi1103/platform/pm/plat_pm_wlan.h
+--- a/drivers/connectivity/hi11xx/hi1103/platform/pm/plat_pm_wlan.h
++++ b/drivers/connectivity/hi11xx/hi1103/platform/pm/plat_pm_wlan.h
+@@ -33,7 +33,7 @@
+ #define WLAN_SLEEP_DEFAULT_CHECK_CNT   5   /* ????100ms */
+ #define WLAN_SLEEP_LONG_CHECK_CNT      20  /* ????????,??????400ms */
+ #define WLAN_SLEEP_FAST_CHECK_CNT      1   /* fast sleep,20ms */
+-#define WLAN_WAKELOCK_HOLD_TIME        500 /* hold wakelock 500ms */
++#define WLAN_WAKELOCK_HOLD_TIME        100 /* hold wakelock 100ms */
+ 
+ #define WLAN_SDIO_MSG_RETRY_NUM      3
+ #define WLAN_WAKEUP_FAIL_MAX_TIMES   1               /* ??????????wakeup????????????DFR???? */
+diff --git a/drivers/connectivity/hi11xx/hi1103/platform/pm/plat_pm_wlan.c b/drivers/connectivity/hi11xx/hi1103/platform/pm/plat_pm_wlan.c
+--- a/drivers/connectivity/hi11xx/hi1103/platform/pm/plat_pm_wlan.c
++++ b/drivers/connectivity/hi11xx/hi1103/platform/pm/plat_pm_wlan.c
+@@ -1686,7 +1686,7 @@
+  */
+ void wlan_pm_sleep_work_etc(oal_work_stru *pst_worker)
+ {
+-#define SLEEP_DELAY_THRESH      0
++#define SLEEP_DELAY_THRESH      10
+ 
+     struct wlan_pm_s *pst_wlan_pm = wlan_pm_get_drv_etc();
+     oal_int32 l_ret;

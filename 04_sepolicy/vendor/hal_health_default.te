@@ -1,0 +1,4 @@
+# Kirin 980 battery/power_supply sysfs & uevent access for android.hardware.health-service.example
+r_dir_file(hal_health_default, sysfs_hisi_battery)
+allow hal_health_default sysfs_hisi_battery:lnk_file r_file_perms;
+allow hal_health_default self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;

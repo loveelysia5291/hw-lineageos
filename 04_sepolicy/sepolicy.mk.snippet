@@ -1,0 +1,7 @@
+# Include into device/huawei/kirin980/BoardConfigCommon.mk (or schumann/BoardConfig.mk)
+# Ensure BOARD_KERNEL_CMDLINE does NOT contain androidboot.selinux=permissive
+# and remove SELINUX_IGNORE_NEVERALLOWS := true (all rules below pass AOSP neverallow).
+
+BOARD_VENDOR_SEPOLICY_DIRS += device/huawei/schumann/sepolicy/vendor
+SYSTEM_EXT_PUBLIC_SEPOLICY_DIRS += device/huawei/schumann/sepolicy/public
+SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += device/huawei/schumann/sepolicy/private

@@ -1,0 +1,11 @@
+# Critical Enforcing domain transition fix:
+# AOSP file_contexts only labels android.hardware.health-service.default, leaving
+# Huawei Kirin's android.hardware.health-service.example stuck in u:r:init:s0!
+/vendor/bin/hw/android\.hardware\.health-service\.example   u:object_r:hal_health_default_exec:s0
+
+# SmartPA character device (/dev/smartpakit)
+/dev/smartpakit                                             u:object_r:smartpakit_device:s0
+
+# Vendor log subdirectories queried by HALs / connectivity daemon
+/data/vendor/log/fingerprint(/.*)?                          u:object_r:vendor_fp_log_file:s0
+/data/vendor/log/gps(/.*)?                                  u:object_r:hi110x_data_file:s0

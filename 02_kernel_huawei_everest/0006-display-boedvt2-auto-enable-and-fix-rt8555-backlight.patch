@@ -1,0 +1,308 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Wed, 16 Dec 2026 15:25:00 +0800
+Subject: [PATCH 6/6] display: lcdkit/dss: auto-enable BOE DVT2 panel and fix RT8555/BLPWM brightness
+
+1. BOE DVT2 panel enablement (lcd_kit_disp.c):
+   Schumann boards with the BOE DVT2 panel ("boedvt2-nt35523-10p7-1600p-video",
+   node lcd_kit_scm_boedvt2_nt35523_10p7) fail to probe if the DTB leaves the
+   panel node with status = "disabled" during early of_platform_populate().
+   In lcd_kit_init(), locate the DT node matching /huawei,lcd_panel's
+   lcd_panel_type, promote its status to "ok" if disabled, and instantiate its
+   platform_device before platform_driver_register(&lcd_kit_driver).
+
+2. RT8555 (& LP8556) control_mode clobber fix (rt8555.c, lp8556.c):
+   rt8555_probe() parsed "rt8555_control_mode" (register 0x00, selecting I2C vs
+   PWM brightness control) into g_bl_info.reg[0], and then immediately ran
+   regmap_read(pchip->regmap, g_reg_addr[0], &g_bl_info.reg[0]) ("Only testing
+   rt8555 used"), overwriting g_bl_info.reg[0] with the chip's uninitialized
+   register value! Every subsequent rt8555_chip_init() wrote PWM control mode
+   into 0x00 so RT8555 ignored 10-bit I2C brightness writes from
+   rt8555_set_backlight(). Read probe/sysfs values into local buffers, prefer
+   client->dev.of_node, and skip I2C writes when !g_init_status (eliminating
+   "write bl level lsb/msb:0x0 failed" on screen-off).
+
+3. hisi_blpwm_set_bl() precision scaling & BLPWM_AND_CABC_MODE fix:
+   Initialize RT8555/LP8556 when bl_ic_ctrl_mode == BLPWM_AND_CABC_MODE and
+   convert/clamp bl_level via get_backlight_level() before computing
+   (bl_level << 16) | (blpwm_out_precision - bl_level) so 32-bit unsigned
+   subtraction cannot underflow into the upper 16 bits.
+---
+diff --git a/drivers/devkit/lcdkit/lcdkit3.0/kernel/hisi/src/lcd_kit_disp.c b/drivers/devkit/lcdkit/lcdkit3.0/kernel/hisi/src/lcd_kit_disp.c
+--- a/drivers/devkit/lcdkit/lcdkit3.0/kernel/hisi/src/lcd_kit_disp.c
++++ b/drivers/devkit/lcdkit/lcdkit3.0/kernel/hisi/src/lcd_kit_disp.c
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include "lcd_kit_disp.h"
++#include <linux/of_platform.h>
+ #include "hisi_fb.h"
+ #include "lcd_kit_common.h"
+ #include "lcd_kit_dbg.h"
+@@ -1623,6 +1624,59 @@
+ 		transfer_power_config(power, LCD_POWER_LEN, &power_hdl->lcd_aod);
+ }
+ 
++/*
++ * Ensure the active panel DT node selected by /huawei,lcd_panel's
++ * lcd_panel_type (such as Schumann's BOE DVT2 panel
++ * "boedvt2-nt35523-10p7-1600p-video" / lcd_kit_scm_boedvt2_nt35523_10p7)
++ * is marked available and instantiated as a platform_device even if the
++ * DTB left its status as "disabled" during early of_platform_populate().
++ */
++static void __init lcd_kit_ensure_panel_device(const char *compatible)
++{
++	struct device_node *panel_np = NULL;
++	struct platform_device *panel_pdev = NULL;
++	struct property *status_prop = NULL;
++	static char status_ok[] = "ok";
++
++	if (!compatible || !compatible[0])
++		return;
++
++	panel_np = of_find_compatible_node(NULL, NULL, compatible);
++	if (!panel_np) {
++		LCD_KIT_WARNING("panel DT node for compatible %s not found\n",
++			compatible);
++		return;
++	}
++
++	if (!of_device_is_available(panel_np)) {
++		status_prop = kzalloc(sizeof(*status_prop), GFP_KERNEL);
++		if (status_prop) {
++			status_prop->name = "status";
++			status_prop->length = sizeof(status_ok);
++			status_prop->value = status_ok;
++			if (of_update_property(panel_np, status_prop) == 0)
++				LCD_KIT_INFO("enabled disabled panel DT node %s (%s)\n",
++					panel_np->name, compatible);
++			else
++				kfree(status_prop);
++		}
++	}
++
++	panel_pdev = of_find_device_by_node(panel_np);
++	if (panel_pdev) {
++		put_device(&panel_pdev->dev);
++	} else {
++		panel_pdev = of_platform_device_create(panel_np, NULL, NULL);
++		if (panel_pdev)
++			LCD_KIT_INFO("created platform_device for panel %s (%s)\n",
++				panel_np->name, compatible);
++		else
++			LCD_KIT_ERR("failed to create platform_device for %s\n",
++				compatible);
++	}
++	of_node_put(panel_np);
++}
++
+ static int __init lcd_kit_init(void)
+ {
+ 	int ret = LCD_KIT_OK;
+@@ -1656,6 +1710,7 @@
+ 	strncpy((char *)lcd_kit_driver.driver.of_match_table->compatible,
+ 		disp_info->compatible, len > (LCD_KIT_PANEL_COMP_LENGTH - 1) ?
+ 		(LCD_KIT_PANEL_COMP_LENGTH - 1) : len);
++	lcd_kit_ensure_panel_device(disp_info->compatible);
+ 	/* register driver */
+ 	ret = platform_driver_register(&lcd_kit_driver);
+ 	if (ret)
+diff --git a/drivers/video/fbdev/hisi/dss/backlight/rt8555.c b/drivers/video/fbdev/hisi/dss/backlight/rt8555.c
+--- a/drivers/video/fbdev/hisi/dss/backlight/rt8555.c
++++ b/drivers/video/fbdev/hisi/dss/backlight/rt8555.c
+@@ -230,6 +230,7 @@
+ 	ssize_t ret = -1;
+ 	struct i2c_client *client = NULL;
+ 	struct rt8555_chip_data *pchip = NULL;
++	unsigned int reg_val[RT8555_RW_REG_MAX] = {0};
+ 
+ 	if (!buf) {
+ 		RT8555_ERR(g_rtdev->dev, "buf is null\n");
+@@ -249,8 +250,9 @@
+ 		ret = snprintf(buf, PAGE_SIZE, "client is null\n");
+ 		return ret;
+ 	}
++	/* Read into local buffer so DTS config in g_bl_info.reg[] is preserved */
+ 	ret = rt8555_config_read(pchip,
+-		g_reg_addr, g_bl_info.reg, RT8555_RW_REG_MAX);
++		g_reg_addr, reg_val, RT8555_RW_REG_MAX);
+ 	if (ret < 0) {
+ 		RT8555_ERR(g_rtdev->dev, "rt8555 config read failed\n");
+ 		goto i2c_error;
+@@ -267,11 +269,11 @@
+ 		"Compensation_duty_0x0B = 0x%x\n"
+ 		"\rClk_pfm_enable_0x0D = 0x%x\n"
+ 		"Led_protection_0x0E = 0x%x\n",
+-		g_bl_info.reg[0], g_bl_info.reg[1],
+-		g_bl_info.reg[2], g_bl_info.reg[3],
+-		g_bl_info.reg[4], g_bl_info.reg[5],
+-		g_bl_info.reg[6], g_bl_info.reg[7],
+-		g_bl_info.reg[8], g_bl_info.reg[9]);
++		reg_val[0], reg_val[1],
++		reg_val[2], reg_val[3],
++		reg_val[4], reg_val[5],
++		reg_val[6], reg_val[7],
++		reg_val[8], reg_val[9]);
+ 	return ret;
+ i2c_error:
+ 	ret = snprintf(buf, PAGE_SIZE, "%s: i2c access failed\n", __func__);
+@@ -392,8 +394,14 @@
+ 		rt8555_enable();
+ 		bl_set_slope_status = true;
+ 	}
++	if (!g_init_status) {
++		up(&(g_rtdev->test_sem));
++		return 0;
++	}
+ 
+ 	bl_max = bl_config_max_value();
++	if (bl_max <= 0 && bl_level > RT8555_BL_MAX)
++		bl_max = 4095;
+ 	if (bl_max > 0)
+ 		bl_level = bl_level * RT8555_BL_MAX / bl_max;
+ 	if (bl_level > RT8555_BL_MAX)
+@@ -439,6 +447,7 @@
+ 	const struct i2c_device_id *id)
+ {
+ 	int ret;
++	unsigned int reg_val = 0;
+ 	struct device_node *np = NULL;
+ 	struct rt8555_chip_data *pchip = NULL;
+ 	struct i2c_adapter *adapter = client->adapter;
+@@ -485,7 +494,10 @@
+ 			goto err_sysfs;
+ 	}
+ 	memset(&g_bl_info, 0, sizeof(struct rt8555_info));
+-	np = of_find_compatible_node(NULL, NULL, DTS_COMP_RT8555);
++	if (client->dev.of_node && of_device_is_available(client->dev.of_node))
++		np = client->dev.of_node;
++	else
++		np = of_find_compatible_node(NULL, NULL, DTS_COMP_RT8555);
+ 	if (!np) {
+ 		RT8555_ERR(g_rtdev->dev,
+ 			"NOT FOUND device node %s\n", DTS_COMP_RT8555);
+@@ -497,15 +509,13 @@
+ 		goto err_sysfs;
+ 	}
+ #ifdef CONFIG_LCD_KIT_DRIVER
+-	np = of_find_compatible_node(NULL, NULL, DTS_COMP_RT8555);
+-	if (!np) {
+-		RT8555_ERR(g_rtdev->dev,
+-			"NOT FOUND device node %s\n", DTS_COMP_RT8555);
+-		goto err_sysfs;
+-	}
+-	/* Only testing rt8555 used */
+-	ret = regmap_read(pchip->regmap, g_reg_addr[0],
+-		&g_bl_info.reg[0]);
++	/*
++	 * Probe-test I2C communication into a local dummy variable instead of
++	 * &g_bl_info.reg[0]. Overwriting reg[0] clobbered "rt8555_control_mode"
++	 * parsed from DTS (switching RT8555 out of I2C brightness control mode
++	 * into power-on default PWM mode on every subsequent rt8555_chip_init()).
++	 */
++	ret = regmap_read(pchip->regmap, g_reg_addr[0], &reg_val);
+ 	if (ret < 0) {
+ 		RT8555_ERR(g_rtdev->dev, "rt8555 not used\n");
+ 		goto err_sysfs;
+diff --git a/drivers/video/fbdev/hisi/dss/backlight/lp8556.c b/drivers/video/fbdev/hisi/dss/backlight/lp8556.c
+--- a/drivers/video/fbdev/hisi/dss/backlight/lp8556.c
++++ b/drivers/video/fbdev/hisi/dss/backlight/lp8556.c
+@@ -254,6 +254,7 @@
+ {
+ 	struct lp8556_chip_data *pchip = NULL;
+ 	struct i2c_client *client = NULL;
++	unsigned int reg_val[LP8556_RW_REG_MAX] = {0};
+ 	ssize_t ret = -1;
+ 
+ 	if (!buf) {
+@@ -278,7 +279,7 @@
+ 		return ret;
+ 	}
+ 
+-	ret = lp8556_config_read(pchip, lp8556_reg_addr, lp8556_bl_info.lp8556_reg, LP8556_RW_REG_MAX);
++	ret = lp8556_config_read(pchip, lp8556_reg_addr, reg_val, LP8556_RW_REG_MAX);
+ 	if (ret < 0) {
+ 		LP8556_ERR("lp8556 config read failed");
+ 		goto i2c_error;
+@@ -291,8 +292,8 @@
+ 			\rEprom Configuration7(0xA7)  = 0x%x\nEprom Configuration9(0xA9)  = 0x%x\n \
+ 			\rEprom ConfigurationA(0xAA) = 0x%x\nEprom ConfigurationE(0xAE) = 0x%x\n \
+ 			\rEprom Configuration9E(0x9E) = 0x%x\nLed enable(0x16) = 0x%x\n",
+-			lp8556_bl_info.lp8556_reg[0], lp8556_bl_info.lp8556_reg[1], lp8556_bl_info.lp8556_reg[2], lp8556_bl_info.lp8556_reg[3], lp8556_bl_info.lp8556_reg[4], lp8556_bl_info.lp8556_reg[5],lp8556_bl_info.lp8556_reg[6], lp8556_bl_info.lp8556_reg[7],
+-			lp8556_bl_info.lp8556_reg[8], lp8556_bl_info.lp8556_reg[9], lp8556_bl_info.lp8556_reg[10], lp8556_bl_info.lp8556_reg[11], lp8556_bl_info.lp8556_reg[12], lp8556_bl_info.lp8556_reg[13]);
++			reg_val[0], reg_val[1], reg_val[2], reg_val[3], reg_val[4], reg_val[5], reg_val[6], reg_val[7],
++			reg_val[8], reg_val[9], reg_val[10], reg_val[11], reg_val[12], reg_val[13]);
+ 	return ret;
+ 
+ i2c_error:
+@@ -410,6 +411,10 @@
+ 	/*first set backlight, enable lp8556*/
+ 	if (false == lp8556_init_status && bl_level > 0) {
+ 		lp8556_enable();
++	}
++	if (!lp8556_init_status) {
++		up(&(lp8556_g_chip->test_sem));
++		return 0;
+ 	}
+ 
+ 	/*set backlight level*/
+@@ -737,6 +742,7 @@
+ 	struct i2c_adapter *adapter = NULL;
+ 	struct lp8556_chip_data *pchip = NULL;
+ 	int ret = -1;
++	unsigned int reg_val = 0;
+ 	struct device_node *np = NULL;
+ 
+ 	LP8556_INFO("in!\n");
+@@ -786,7 +792,10 @@
+ 
+ 	memset(&lp8556_bl_info, 0, sizeof(struct lp8556_backlight_information));
+ 
+-	np = of_find_compatible_node(NULL, NULL, DTS_COMP_LP8556);
++	if (client->dev.of_node && of_device_is_available(client->dev.of_node))
++		np = client->dev.of_node;
++	else
++		np = of_find_compatible_node(NULL, NULL, DTS_COMP_LP8556);
+ 	if (!np) {
+ 		LP8556_ERR("NOT FOUND device node %s!\n", DTS_COMP_LP8556);
+ 		goto err_sysfs;
+@@ -799,14 +808,8 @@
+ 	}
+ 
+ #ifdef CONFIG_LCD_KIT_DRIVER
+-	np = of_find_compatible_node(NULL, NULL, DTS_COMP_LP8556);
+-	if (!np) {
+-		LP8556_ERR("NOT FOUND device node %s!\n", DTS_COMP_LP8556);
+-		goto err_sysfs;
+-	}
+-	/* Only testing lp8556 used */
+-	ret = regmap_read(pchip->regmap,
+-		lp8556_reg_addr[0], &lp8556_bl_info.lp8556_reg[0]);
++	/* Probe-test into local reg_val so lp8556_reg[0] (device_control) is preserved */
++	ret = regmap_read(pchip->regmap, lp8556_reg_addr[0], &reg_val);
+ 	if (ret < 0) {
+ 		LP8556_ERR("lp8556 not used\n");
+ 		goto err_sysfs;
+diff --git a/drivers/video/fbdev/hisi/dss/hisi_blpwm.c b/drivers/video/fbdev/hisi/dss/hisi_blpwm.c
+--- a/drivers/video/fbdev/hisi/dss/hisi_blpwm.c
++++ b/drivers/video/fbdev/hisi/dss/hisi_blpwm.c
+@@ -1266,10 +1266,19 @@
+ 			}
+ 			up(&g_bl_info.bl_semaphore);
+ 			return 0;
++		case BLPWM_AND_CABC_MODE:
++			if (is_rt8555_used())
++				rt8555_set_backlight_init(bl_level);
++			else
++				lp8556_set_backlight_init(bl_level);
++			break;
+ 		default:
+ 			break;
+ 	}
+ 
++	bl_level = get_backlight_level(bl_level);
++	if (bl_level > (uint32_t)g_bl_info.blpwm_out_precision)
++		bl_level = (uint32_t)g_bl_info.blpwm_out_precision;
+ 	brightness = (bl_level << 16) | ((uint32_t)g_bl_info.blpwm_out_precision - bl_level);
+ 	outp32(blpwm_base + BLPWM_OUT_CFG, brightness);
+ 	HISI_FB_DEBUG("cabc:ap_brightness=%d, current_cabc_pwm=%d, blpwm_input_precision=%d, \

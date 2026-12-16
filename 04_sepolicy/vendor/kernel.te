@@ -1,0 +1,3 @@
+# Huawei Kirin 980 NVE driver (hisi_nve) kernel thread reads/writes /dev/block/sdd4
+allow kernel block_device:dir search;
+allow kernel nve_block_device:blk_file rw_file_perms;
