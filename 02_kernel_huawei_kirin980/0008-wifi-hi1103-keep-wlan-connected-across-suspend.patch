@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Fri, 18 Dec 2026 14:40:00 +0800
+Subject: [PATCH 8/8] wifi: hi1103: enable WoWLAN keep-alive across suspend and handle AOSP SETSUSPENDMODE
+
+1. Prevent Linux cfg80211 wiphy_suspend() from disconnecting Wi-Fi on screen-off:
+   - Huawei's open-source Hi1103 driver omitted wiphy->wowlan and
+     wiphy->wowlan_config initialization in wal_cfg80211_init_etc().
+     Whenever Kirin 980 entered PM_SUSPEND_MEM after screen-off,
+     net/wireless/sysfs.c wiphy_suspend() saw !rdev->wiphy.wowlan_config
+     and unconditionally called cfg80211_leave_all() ->
+     cfg80211_disconnect(..., WLAN_REASON_DEAUTH_LEAVING), dropping the
+     Wi-Fi connection every time the screen turned off.
+   - Register g_wal_wowlan_support, pre-populate a kzalloc'd default
+     wowlan_config (any + disconnect), and wire wal_cfg80211_suspend() /
+     wal_cfg80211_resume() so Hi1103 stays associated in low-power DTIM
+     standby with AO-GPIO host wakeup (gpio_wlan_wakeup_host).
+   - Expose /sys/module/wifi_1103/parameters/keep_wifi_on_in_sleep
+     (default Y = always stay connected; N = return 1 from suspend so
+     cfg80211_leave_all() disconnects cleanly on sleep if desired).
+2. Handle AOSP wpa_supplicant DRIVER SETSUSPENDMODE 1/0 & SETSUSPENDOPT:
+   - wal_linux_ioctl.c defined CMD_SETSUSPENDMODE ("SETSUSPENDMODE") and
+     CMD_SETSUSPENDOPT ("SETSUSPENDOPT") but only dispatched Huawei EMUI's
+     proprietary "SET_SCREEN_STATE" command. Dispatch SETSUSPENDMODE to
+     wal_ioctl_set_suspend_mode() so Hi1103 hardware ARP offload engages
+     on screen-off and disengages on screen-on.
+---
+diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_cfg80211.c b/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_cfg80211.c
+--- a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_cfg80211.c
++++ b/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_cfg80211.c
+@@ -59,6 +59,8 @@
+ #include "hmac_dfs.h"
+ 
+ #if (_PRE_OS_VERSION_LINUX == _PRE_OS_VERSION)
++#include <linux/moduleparam.h>
++#include <linux/slab.h>
+ #include "board.h"
+ #endif
+ 
+@@ -6249,6 +6251,43 @@
+ 
+ /* ??????????????????????????????????*/
+ #if (_PRE_OS_VERSION_LINUX == _PRE_OS_VERSION)
++#ifdef CONFIG_PM
++/*
++ * Keep Hi1103 Wi-Fi associated across Linux system suspend (PM_SUSPEND_MEM)
++ * by default (matching Android WIFI_SLEEP_POLICY_NEVER / always-connected
++ * standby). Without wiphy->wowlan_config, Linux cfg80211 wiphy_suspend()
++ * unconditionally invokes cfg80211_leave_all() -> WLAN_REASON_DEAUTH_LEAVING
++ * whenever the tablet enters suspend after screen-off.
++ *
++ * Runtime toggle: /sys/module/wifi_1103/parameters/keep_wifi_on_in_sleep
++ *   Y / 1 = stay connected during screen-off sleep (default)
++ *   N / 0 = disconnect Wi-Fi on system suspend
++ */
++static bool g_wal_keep_wifi_on_in_sleep = true;
++module_param_named(keep_wifi_on_in_sleep, g_wal_keep_wifi_on_in_sleep, bool, 0644);
++
++static const struct wiphy_wowlan_support g_wal_wowlan_support = {
++    .flags = WIPHY_WOWLAN_ANY | WIPHY_WOWLAN_DISCONNECT |
++             WIPHY_WOWLAN_MAGIC_PKT | WIPHY_WOWLAN_SUPPORTS_GTK_REKEY,
++};
++
++OAL_STATIC oal_int32 wal_cfg80211_suspend(oal_wiphy_stru *pst_wiphy,
++                                          struct cfg80211_wowlan *pst_wow)
++{
++    if ((pst_wow != OAL_PTR_NULL) && !g_wal_keep_wifi_on_in_sleep)
++    {
++        /* Return 1 so cfg80211_leave_all() disconnects cleanly before sleep */
++        return 1;
++    }
++    return 0;
++}
++
++OAL_STATIC oal_int32 wal_cfg80211_resume(oal_wiphy_stru *pst_wiphy)
++{
++    return 0;
++}
++#endif /* CONFIG_PM */
++
+ OAL_STATIC oal_cfg80211_ops_stru  g_wal_cfg80211_ops =
+ {
+     .scan                     = wal_cfg80211_scan,
+@@ -6328,6 +6367,10 @@
+     .external_auth            = wal_cfg80211_external_auth,
+ #endif /* _PRE_WLAN_FEATURE_SAE */
+ #endif /* LINUX_VERSION_CODE >= KERNEL_VERSION(4,14,0) */
++#ifdef CONFIG_PM
++    .suspend                  = wal_cfg80211_suspend,
++    .resume                   = wal_cfg80211_resume,
++#endif
+ };
+ #elif (_PRE_OS_VERSION_WIN32 == _PRE_OS_VERSION)
+ OAL_STATIC oal_cfg80211_ops_stru  g_wal_cfg80211_ops =
+@@ -6541,10 +6584,23 @@
+ #if (defined(_PRE_PRODUCT_ID_HI110X_HOST) || (LINUX_VERSION_CODE >= KERNEL_VERSION(3,14,0))) && (_PRE_OS_VERSION_LINUX == _PRE_OS_VERSION)
+             wal_cfgvendor_init_etc(pst_wiphy);
+ #endif
++#if (_PRE_OS_VERSION_LINUX == _PRE_OS_VERSION) && defined(CONFIG_PM)
++            pst_wiphy->wowlan = &g_wal_wowlan_support;
++            pst_wiphy->wowlan_config = kzalloc(sizeof(*pst_wiphy->wowlan_config), GFP_KERNEL);
++            if (pst_wiphy->wowlan_config != OAL_PTR_NULL)
++            {
++                pst_wiphy->wowlan_config->any = true;
++                pst_wiphy->wowlan_config->disconnect = true;
++            }
++#endif
+             OAL_IO_PRINT("wiphy_register start.\n");
+             l_return = oal_wiphy_register(pst_wiphy);
+             if(l_return != 0)
+             {
++#if (_PRE_OS_VERSION_LINUX == _PRE_OS_VERSION) && defined(CONFIG_PM)
++                kfree(pst_wiphy->wowlan_config);
++                pst_wiphy->wowlan_config = OAL_PTR_NULL;
++#endif
+                 oal_wiphy_free(pst_device->pst_wiphy);
+                 OAM_ERROR_LOG0(0, OAM_SF_ANY, "{wal_cfg80211_init_etc::oal_wiphy_register failed!}\r\n");
+                 return (oal_uint32)l_return;
+diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c b/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c
+--- a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c
++++ b/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c
+@@ -6454,6 +6454,21 @@
+         }
+         l_ret = wal_ioctl_set_suspend_mode(pst_net_dev, !(*(pc_command + CMD_SET_SCREEN_STATE_LEN + 1) - '0'));
+     }
++    else if (0 == oal_strncasecmp(pc_command, CMD_SETSUSPENDMODE, CMD_SETSUSPENDMODE_LEN))
++    {
++        l_ret = wal_ioctl_judge_input_param_length_etc(st_priv_cmd, CMD_SETSUSPENDMODE_LEN, 1);
++        if (OAL_SUCC != l_ret)
++        {
++            OAM_WARNING_LOG1(0, OAM_SF_ANY, "{wal_vendor_priv_cmd_etc:: CMD_SETSUSPENDMODE length is too short! at least need [%d]!}\r\n", (CMD_SETSUSPENDMODE_LEN + 2));
++            oal_free(pc_command);
++            return -OAL_EFAIL;
++        }
++        l_ret = wal_ioctl_set_suspend_mode(pst_net_dev, (*(pc_command + CMD_SETSUSPENDMODE_LEN + 1) != '0') ? 1 : 0);
++    }
++    else if (0 == oal_strncasecmp(pc_command, CMD_SETSUSPENDOPT, CMD_SETSUSPENDOPT_LEN))
++    {
++        l_ret = OAL_SUCC;
++    }
+ #endif
+ 
+ #ifdef _PRE_WLAN_FEATURE_STA_PM

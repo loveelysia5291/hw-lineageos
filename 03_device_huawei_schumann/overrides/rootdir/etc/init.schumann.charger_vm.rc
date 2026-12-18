@@ -23,3 +23,10 @@ on charger
     write /sys/class/devfreq/ddrfreq_latency/min_freq 0
     write /sys/class/devfreq/ddrfreq_latency/max_freq 0
     class_start charger
+
+# Persistent toggle for Wi-Fi behavior during screen-off sleep (default in kernel: Y / always stay connected)
+on property:persist.vendor.wifi.keep_on_in_sleep=0
+    write /sys/module/wifi_1103/parameters/keep_wifi_on_in_sleep N
+
+on property:persist.vendor.wifi.keep_on_in_sleep=1
+    write /sys/module/wifi_1103/parameters/keep_wifi_on_in_sleep Y

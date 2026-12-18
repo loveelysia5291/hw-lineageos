@@ -702,6 +702,8 @@ def build_enforcing_cil(vers: str, existing_cil: str) -> str:
         f"(allow init{v} sysfs_power (dir {R_DIR}))",
         f"(allow init{v} sysfs_power (file (ioctl read write getattr setattr lock append map open watch watch_reads)))",
         f"(allow init{v} sysfs_power (lnk_file {R_LNK}))",
+        f"(allow init{v} sysfs_hi110x (dir {R_DIR}))",
+        f"(allow init{v} sysfs_hi110x (file (ioctl read write getattr setattr lock append map open watch watch_reads)))",
         f"(allow vendor_init{v} eas_dev (file {RW_FILE}))",
         f"(allow vendor_init{v} vendor_hisi_prop (property_service (set)))",
         f"(allow vendor_init{v} vendor_hisi_prop (file {R_PROP}))",
@@ -745,6 +747,7 @@ def build_enforcing_cil(vers: str, existing_cil: str) -> str:
         '(genfscon sysfs "/devices/virtual/ap_sensor" (u object_r sysfs_sensors ((s0) (s0))))',
         '(genfscon sysfs "/hi110x_ps" (u object_r sysfs_hi110x ((s0) (s0))))',
         '(genfscon sysfs "/hisys" (u object_r sysfs_hi110x ((s0) (s0))))',
+        '(genfscon sysfs "/module/wifi_1103/parameters" (u object_r sysfs_hi110x ((s0) (s0))))',
         '(genfscon sysfs "/kernel/eas" (u object_r sysfs_eas ((s0) (s0))))',
         '(genfscon sysfs "/devices/system/cpu/cpuidle" (u object_r sysfs_eas ((s0) (s0))))',
         '(genfscon sysfs "/kernel/tui" (u object_r sysfs_hisee ((s0) (s0))))',
@@ -859,6 +862,7 @@ VENDOR_PROPERTY_CONTEXTS_ADDITIONS = [
     ("sys.conn_macs.ready", "u:object_r:vendor_hisi_prop:s0"),
     ("sys.rilprops_ready", "u:object_r:vendor_hisi_prop:s0"),
     ("persist.radio.noril", "u:object_r:vendor_hisi_prop:s0"),
+    ("persist.vendor.wifi.keep_on_in_sleep", "u:object_r:vendor_hisi_prop:s0"),
 ]
 
 

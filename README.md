@@ -42,6 +42,7 @@
 - [`0002-usb-gadget-f_mtp-fix-os-desc-binding-and-reduce-bulk.patch`](02_kernel_huawei_kirin980/0002-usb-gadget-f_mtp-fix-os-desc-binding-and-reduce-bulk.patch)：修正 `f_mtp` Microsoft OS Descriptor `if_id` 綁定、`64 KiB` bulk buffer，並對 `drivers/usb/gadget/hw_controlrequest_handle.c` 未知請求日誌限流。
 - [`0003-fingerprint-quiesce-spurious-standby-irq-zero-cpu.patch`](02_kernel_huawei_kirin980/0003-fingerprint-quiesce-spurious-standby-irq-zero-cpu.patch)：待機期間偵測到 FPC 指紋假中斷風暴時直接於 GIC 硬體層遮罩 IRQ（0% 待機 CPU、0 次 TEE 喚醒），亮屏時自動恢復。
 - [`0004-wifi-hi1103-fix-aosp-priv-cmd-abi-and-suspend-mode.patch`](02_kernel_huawei_kirin980/0004-wifi-hi1103-fix-aosp-priv-cmd-abi-and-suspend-mode.patch)：相容 64-bit AOSP `android_wifi_priv_cmd` ABI 使 `SETSUSPENDMODE 1` / `RXFILTER` 生效，縮短待機 wakelock。
+- [`0008-wifi-hi1103-keep-wlan-connected-across-suspend.patch`](02_kernel_huawei_kirin980/0008-wifi-hi1103-keep-wlan-connected-across-suspend.patch)：修復關螢幕休眠時 Wi-Fi 自動斷線問題——為 Hi1103 `wal_linux_cfg80211.c` 補齊 `wiphy->wowlan` / `wowlan_config` 與 `suspend`/`resume` 回呼（防止 Linux `cfg80211` `wiphy_suspend()` 在進入 `PM_SUSPEND_MEM` 時強制呼叫 `cfg80211_leave_all()` 踢掉連線），同時在 `wal_linux_ioctl.c` 補齊 AOSP `SETSUSPENDMODE` 分派以啟用硬體 ARP Offload，並提供可選切換開關 `/sys/module/wifi_1103/parameters/keep_wifi_on_in_sleep`（預設 `Y` 永遠保持連線；亦可透過 `persist.vendor.wifi.keep_on_in_sleep=0/1` 切換）。
 - [`0005-video-fbdev-hisi-use-FB_ACTIVATE_NOW-default.patch`](02_kernel_huawei_kirin980/0005-video-fbdev-hisi-use-FB_ACTIVATE_NOW-default.patch)：預設 `FB_ACTIVATE_NOW` 修復 AOSP `minui` 關機充電畫面凍結。
 
 ### 5. 完整 SELinux Enforcing（強制模式）底層權限修復與 `secilc` 預編譯策略驗證
@@ -82,7 +83,7 @@
 ## 四、目錄結構
 
 - [`01_system_zygote/`](01_system_zygote/) — 可選的 Android 17 Rust `zygote` 靜默防護修補
-- [`02_kernel_huawei_kirin980/`](02_kernel_huawei_kirin980/) — `Huawei-Dev/android_kernel_huawei_kirin980` (`android@17`) 7 個零偏移核心修補 (`0001`..`0007`)
+- [`02_kernel_huawei_kirin980/`](02_kernel_huawei_kirin980/) — `Huawei-Dev/android_kernel_huawei_kirin980` (`android@17`) 8 個零偏移核心修補 (`0001`..`0008`)
 - [`03_device_huawei_schumann/`](03_device_huawei_schumann/) — `device/huawei/schumann` (`kirin980`) 配置覆寫與 `hi3660` 參考 patch
 - [`04_sepolicy/`](04_sepolicy/) — 通過 AOSP `neverallow` 檢查的完整 SELinux Enforcing 策略集
 - [`06_build_automation/`](06_build_automation/) — 跨平台 `kernel_img_tool.py`、`build_kernel_uniloader.sh`、`patch_vendor_image.sh`、`repack_full_rom_zip.sh`、`github_cloud_builder.py`

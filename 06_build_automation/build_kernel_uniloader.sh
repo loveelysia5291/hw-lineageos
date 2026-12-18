@@ -3,7 +3,7 @@
 #
 # Automated Linux / WSL2 / CI build script for Huawei MediaPad M6 10.8 (SCM-W09 / schumann)
 # Compiles:
-#   1. Huawei-Dev/android_kernel_huawei_kirin980 (branch android@17) + patches 0001..0007
+#   1. Huawei-Dev/android_kernel_huawei_kirin980 (branch android@17) + patches 0001..0008
 #   2. Built-in SCM_W09_VA FDT (arch/arm64/boot/dts/hisilicon/scm_w09_va.dts -> .builtin_custom_dtb)
 #   3. Direct arch/arm64/boot/Image.gz (NO uniLoader — matches Huawei-Dev Schumann architecture)
 #   4. Flashable boot_schumann_permissive.img / boot_schumann_enforcing.img
