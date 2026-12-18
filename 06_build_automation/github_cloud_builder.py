@@ -315,10 +315,16 @@ def main() -> int:
     ).strip().strip('"')
 
     print("\n4. Select Build Mode:")
-    print("   [1] boot_only — Compile standalone boot.img / kernel.img ONLY (fast ~6 min, recommended when system & vendor are good)")
-    print("   [2] full_rom  — Compile boot.img + patch vendor.img + repack full ROM .zip (~15 min)")
-    mode_ans = input("   Enter choice [1/2, default: 1]: ").strip()
-    build_mode = "full_rom" if mode_ans in ("2", "full_rom", "full") else "boot_only"
+    print("   [1] boot_only           — Compile standalone boot.img / kernel.img ONLY (fast ~6 min)")
+    print("   [2] full_rom_enforcing  — Compile Enforcing full ROM .zip + vendor_fixed.img + secilc odm_fixed.img (~15 min)")
+    print("   [3] full_rom_permissive — Compile Permissive full ROM .zip + vendor_fixed.img + odm_fixed.img (~15 min)")
+    mode_ans = input("   Enter choice [1/2/3, default: 2]: ").strip()
+    if mode_ans in ("1", "boot_only", "boot"):
+        build_mode = "boot_only"
+    elif mode_ans in ("3", "full_rom_permissive", "permissive"):
+        build_mode = "full_rom_permissive"
+    else:
+        build_mode = "full_rom_enforcing"
 
     branch = upload_all_files(owner_repo, token)
 

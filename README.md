@@ -35,27 +35,38 @@
 - [`0004-wifi-hi1103-fix-aosp-priv-cmd-abi-and-suspend-mode.patch`](02_kernel_huawei_kirin980/0004-wifi-hi1103-fix-aosp-priv-cmd-abi-and-suspend-mode.patch)：相容 64-bit AOSP `android_wifi_priv_cmd` ABI 使 `SETSUSPENDMODE 1` / `RXFILTER` 生效，縮短待機 wakelock。
 - [`0005-video-fbdev-hisi-use-FB_ACTIVATE_NOW-default.patch`](02_kernel_huawei_kirin980/0005-video-fbdev-hisi-use-FB_ACTIVATE_NOW-default.patch)：預設 `FB_ACTIVATE_NOW` 修復 AOSP `minui` 關機充電畫面凍結。
 
+### 5. 完整 SELinux Enforcing（強制模式）底層權限修復與 `secilc` 預編譯策略驗證
+原作者之所以將 ROM 維持在寬容模式（Permissive），是因為原版 `vendor` 與 `odm` 分區存在以下 5 大底層 SELinux 缺陷，若僅修改核心 `cmdline` 為強制模式會直接炸機或導致硬體失效：
+1. **`/odm/etc/selinux/precompiled_sepolicy` 覆蓋問題：** `first_stage_init` 開機時優先載入 `/odm` 內的二進位預編譯策略，若不重新以 `secilc` 編譯 `/odm/etc/selinux/precompiled_sepolicy`，對 `/vendor/etc/selinux/vendor_sepolicy.cil` 的任何修改都不會生效。
+2. **關鍵服務與 45 個華為硬體節點完全空白（0 條 `allow` 規則）：** 上游 `device/huawei/compat/sepolicy` 僅寫了 4 行空殼宣告，導致標記為 `critical` 的 `oeminfo_nvm`（失敗 4 次即強制重啟進 Fastboot）、`teecd` (`/dev/tc_ns_client` 與 RPMB)、`hi110x_daemon`（Wi-Fi / 藍牙 / GPS）、`hal_touchscreen_default`（觸控 `/dev/input_mt_wrapper`）、`CameraDaemon` / `hiaiserver`（相機 ISP / NPU）、`hal_drm_widevine`（缺少 `hal_drm_server` 屬性）、四揚聲器 SmartPA 與 Type-C 音訊全部在強制模式下被攔截。
+3. **3 個 `init` 服務缺少執行域轉換（Enforcing 下直接拒絕啟動）：** `/vendor/bin/hw/android.hardware.health-service.hisi`（誤寫為 `.example` 導致電池/Health HAL 無法啟動）、`/vendor/bin/powerct`、`/vendor/bin/gpu_bpf_compat` 皆停留在 `vendor_file`，以及 `init.schumann.rc` 殘留重複的 `hw_charger` 服務與 `mediacomm@2.1-service.rc` 缺少開頭 `/`。
+4. **Android 17 `contextmount_type` 唯讀限制衝突：** `fstab.kirin980` 對讀寫 ext4 分區（`/sec_storage`、`/splash2`、`/mnt/hisee_fs`）套用了舊版 `context=` 掛載參數，且上游誤將 `teecd_data_file` 放入 `core_data_file_type`，觸發平台 `neverallow`。現已改為原生 ext4 xattr 掛載搭配 `post-fs` `restorecon_recursive`。
+5. **`genfscon` 誤用正則表達式：** Linux 核心 `genfscon` 僅支援字面目錄前綴比對（`strncmp`），上游寫入的 `hisi_fb.*`、`huawei_charger(/.*)?`、`hw_power(/.*)?` 等正則語法全部失效。現已由 [`06_build_automation/patch_vendor_selinux_cil.py`](06_build_automation/patch_vendor_selinux_cil.py) 全面替換為精確字面前綴，並在打包時由 [`06_build_automation/compile_split_sepolicy.py`](06_build_automation/compile_split_sepolicy.py) 呼叫官方 `secilc` 針對 Android 17 全部 **5,739 條 `neverallow`** 規則進行零衝突編譯驗證。
+
 ---
 
-## 三、如何一鍵推送並雲端編譯 `boot`（系統與 `vendor` 已正常時只需單刷 `boot`）
+## 三、如何一鍵推送並雲端編譯（支援完整強制模式全包或單編 `boot`）
 
 ### 1. 在 Windows 一鍵登入 GitHub 帳號推送並觸發雲端編譯
-直接雙擊執行 [`git_push_and_build.bat`](git_push_and_build.bat)（已整合官方 Git for Windows 帳號登入視窗與 GitHub CLI）：
-1. 若尚未登入，會自動彈出官方 GitHub 登入視窗，直接登入帳號即可將修正推送至 `https://github.com/loveelysia5291/hw-lineageos`。
-2. 推送後會顯示編譯選單供您選擇：
-   - **`[1] boot_only`（單獨編譯 `boot` 核心映像）**：當平板上的 `system` 與 `vendor` 已正常時選此項，跳過 1.6 GB 整包重壓縮，**約 6 分鐘**快速產出 `boot_schumann_permissive.img`！
-   - **`[2] full_rom`（編譯完整刷機全包）**：同時編譯 `boot`、修補 `vendor_fixed.img` 並打包完整 `lineage-24.0-schumann-FIXED.zip`（約 15 分鐘）。
-   - 亦可在 GitHub Repo 的 **Actions -> Build Schumann (SCM-W09) Patched Firmware -> Run workflow** 下拉選單直接切換 `boot_only` 或 `full_rom`。
+直接雙擊執行 [`git_push_and_build.bat`](git_push_and_build.bat)：
+1. 若尚未登入，會自動彈出官方 GitHub 登入視窗，登入後自動推送至 `https://github.com/loveelysia5291/hw-lineageos`。
+2. 推送後可選擇 3 種雲端編譯模式：
+   - **`[1] boot_only`（單獨編譯 `boot` 核心映像，約 6 分鐘）**：快速產出 `boot_schumann_enforcing.img` 與 `boot_schumann_permissive.img`。
+   - **`[2] full_rom_enforcing`（推薦：完整 SELinux 強制模式全包，約 15 分鐘）**：產出 `lineage-24.0-schumann-ENFORCING-FIXED.zip`、`vendor_fixed.img`、`odm_fixed.img`（含 `secilc` 驗證預編譯策略）與雙版本 `boot.img`。
+   - **`[3] full_rom_permissive`（完整寬容模式全包，約 15 分鐘）**：同樣包含完整 `vendor` / `odm` 權限修復，內置寬容模式 `boot_schumann_permissive.img` 供除錯對照。
 
-### 2. 刷入 `boot`（Recovery 或 Fastboot 皆可）
-從 GitHub Releases 下載 `boot_schumann_permissive.img`（與 `kernel_schumann_permissive.img` 內容相同）：
-- **TWRP / Lineage Recovery：** 選擇 **Install Image** -> 選取 `boot_schumann_permissive.img` -> 勾選 **Boot** 分區刷入 -> Reboot System。
-- **華為 Fastboot 模式：**
-  ```bash
-  fastboot flash kernel boot_schumann_permissive.img
-  fastboot reboot
-  ```
-  > 若處於 Recovery 的 `fastbootd` 模式，分區名稱為 `boot`：`fastboot flash boot boot_schumann_permissive.img`。
+### 2. 刷入說明（重要）
+- **啟用 SELinux 強制模式（Enforcing）：**
+  - **方法 A（Recovery 完整刷入，最推薦）：** 直接於 TWRP / Lineage Recovery 刷入 `lineage-24.0-schumann-ENFORCING-FIXED.zip`（不需雙清，可直接髒刷升級，會自動更新 `boot`、`vendor` 與 `odm` 預編譯策略）。
+  - **方法 B（Fastboot / `fastbootd` 分區刷入）：** **切勿在未修補的原版 `vendor`/`odm` 上單獨刷入 `boot_schumann_enforcing.img`！** 必須同時刷入修補後的 `vendor_fixed.img` 與 `odm_fixed.img`：
+    ```bash
+    # 於 Recovery 進入 fastbootd 模式 (adb reboot fastboot)：
+    fastboot flash vendor vendor_fixed.img
+    fastboot flash odm odm_fixed.img
+    fastboot flash boot boot_schumann_enforcing.img
+    fastboot reboot
+    ```
+- **若僅在原版未修改 `vendor`/`odm` 上單刷核心：** 請刷入寬容版 `boot_schumann_permissive.img`（華為 Bootloader Fastboot 指令：`fastboot flash kernel boot_schumann_permissive.img`）。
 
 ---
 

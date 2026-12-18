@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Binary vendor.img patcher for Huawei MediaPad M6 10.8 (SCM-W09 / schumann)
+# Applies full SELinux Enforcing CIL policy, binary xattrs, init service transitions,
+# fstab contextmount fixes, USB MTP OS Descriptors, and SurfaceFlinger sync fixes.
 
 set -euo pipefail
 
@@ -80,7 +82,7 @@ set_xattr() {
     fi
 }
 
-echo "==> [1/5] Installing USB MTP/PTP OS Descriptor & balanced VM/charger init scripts"
+echo "==> [1/6] Installing USB MTP/PTP OS Descriptor & balanced VM/charger/restorecon init scripts"
 mkdir -p "${MNT_DIR}/etc/init/hw"
 REPLACED_USB_RC=0
 for existing_usb in "${MNT_DIR}"/etc/init/hw/init*usb*.rc; do
@@ -106,7 +108,7 @@ chown 0:0 "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc"
 chmod 0644 "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc"
 set_xattr "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc" "u:object_r:vendor_configs_file:s0"
 
-echo "==> [2/5] Fixing offline charger trigger in vendor init.*.rc"
+echo "==> [2/6] Fixing broken vendor init services & Android 17 fstab ext4 contextmount flags"
 for rc_file in "${MNT_DIR}"/etc/init/hw/init.*.rc; do
     [[ -f "${rc_file}" ]] || continue
     sed -i 's/^on property:init\.svc\.vendor\.charger=running/on charger/' "${rc_file}"
@@ -115,7 +117,49 @@ for rc_file in "${MNT_DIR}"/etc/init/hw/init.*.rc; do
     set_xattr "${rc_file}" "u:object_r:vendor_configs_file:s0"
 done
 
-echo "==> [3/5] Ensuring /dev/graphics/fb0 0660 system graphics in vendor ueventd.rc"
+# Strip duplicate stale `service vendor.charger /vendor/bin/hw_charger -p` (missing binary + forbidden core seclabel)
+if [[ -f "${MNT_DIR}/etc/init/hw/init.schumann.rc" ]]; then
+    python3 - "${MNT_DIR}/etc/init/hw/init.schumann.rc" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+txt = re.sub(
+    r"\nservice\s+vendor\.charger\s+/vendor/bin/hw_charger[^\n]*\n(?:[ \t]+[^\n]*\n)*",
+    "\n",
+    txt,
+)
+open(p, "w", encoding="utf-8", newline="\n").write(txt)
+PY
+    chown 0:0 "${MNT_DIR}/etc/init/hw/init.schumann.rc"
+    chmod 0644 "${MNT_DIR}/etc/init/hw/init.schumann.rc"
+    set_xattr "${MNT_DIR}/etc/init/hw/init.schumann.rc" "u:object_r:vendor_configs_file:s0"
+fi
+
+# Fix relative executable path in mediacomm@2.1-service.rc (`vendor/bin/...` -> `/vendor/bin/...`)
+MEDIACOMM_RC="${MNT_DIR}/etc/init/vendor.huawei.hardware.graphics.mediacomm@2.1-service.rc"
+if [[ -f "${MEDIACOMM_RC}" ]]; then
+    sed -i 's|^service mediacomm@2\.1-service vendor/bin/|service mediacomm@2.1-service /vendor/bin/|' "${MEDIACOMM_RC}"
+    set_xattr "${MEDIACOMM_RC}" "u:object_r:vendor_configs_file:s0"
+fi
+
+# Grant supplementary DAC groups to vendor.hisi_init & hisi_bfg so CAP_DAC_OVERRIDE is never needed
+if [[ -f "${MNT_DIR}/etc/init/hisi_init.rc" ]]; then
+    sed -i 's/^[[:space:]]*group system$/    group system wifi bluetooth/' "${MNT_DIR}/etc/init/hisi_init.rc"
+    set_xattr "${MNT_DIR}/etc/init/hisi_init.rc" "u:object_r:vendor_configs_file:s0"
+fi
+if [[ -f "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc" ]]; then
+    sed -i 's/^[[:space:]]*group system wifi$/    group system wifi bluetooth gps/' "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc"
+    set_xattr "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc" "u:object_r:vendor_configs_file:s0"
+fi
+
+# Remove Android-9-era read-only `context=u:object_r:*_data_file:s0` mount options on rw ext4 partitions
+# (/splash2, /sec_storage, /mnt/hisee_fs use native ext4 xattrs + restorecon_recursive in Android 17 Enforcing)
+if [[ -f "${MNT_DIR}/etc/fstab.kirin980" ]]; then
+    sed -i -E 's/,context=u:object_r:(splash_data_file|teecd_data_file|hisee_data_file):s0//g' "${MNT_DIR}/etc/fstab.kirin980"
+    set_xattr "${MNT_DIR}/etc/fstab.kirin980" "u:object_r:vendor_configs_file:s0"
+fi
+
+echo "==> [3/6] Ensuring /dev/graphics/fb0 0660 system graphics in vendor ueventd.rc"
 for uev_file in "${MNT_DIR}/ueventd.rc" "${MNT_DIR}/etc/ueventd.rc"; do
     if [[ -f "${uev_file}" ]] && ! grep -q "^/dev/graphics/fb0[[:space:]]" "${uev_file}"; then
         printf "\n/dev/graphics/fb0\t0660\tsystem\tgraphics\n" >> "${uev_file}"
@@ -123,7 +167,7 @@ for uev_file in "${MNT_DIR}/ueventd.rc" "${MNT_DIR}/etc/ueventd.rc"; do
     fi
 done
 
-echo "==> [4/5] Enabling SurfaceFlinger sync framework in /vendor/build.prop"
+echo "==> [4/6] Enabling SurfaceFlinger sync framework in /vendor/build.prop"
 if [[ -f "${MNT_DIR}/build.prop" ]]; then
     if grep -q "^ro\.surface_flinger\.running_without_sync_framework=" "${MNT_DIR}/build.prop"; then
         sed -i 's/^ro\.surface_flinger\.running_without_sync_framework=.*/ro.surface_flinger.running_without_sync_framework=false/' "${MNT_DIR}/build.prop"
@@ -133,31 +177,36 @@ if [[ -f "${MNT_DIR}/build.prop" ]]; then
     set_xattr "${MNT_DIR}/build.prop" "u:object_r:vendor_file:s0"
 fi
 
-echo "==> [5/5] Updating vendor_file_contexts & binary label on android.hardware.health-service.example"
-VFC="${MNT_DIR}/etc/selinux/vendor_file_contexts"
-if [[ -f "${VFC}" ]]; then
-    while IFS= read -r line; do
-        line="${line%$'\r'}"
-        [[ -z "${line}" || "${line}" =~ ^# ]] && continue
-        key="$(awk '{print $1}' <<< "${line}")"
-        ctx="$(awk '{print $2}' <<< "${line}")"
-        se_type="$(cut -d: -f3 <<< "${ctx}")"
-        # Only append file_contexts entries whose SELinux type already exists in
-        # the precompiled vendor CIL/contexts so libselinux selabel_open() never rejects
-        # custom types (e.g. smartpakit_device) when binary policy was not recompiled.
-        if [[ -n "${se_type}" ]] && ! grep -rqw "${se_type}" "${MNT_DIR}/etc/selinux/" 2>/dev/null && [[ "${se_type}" != "hal_health_default_exec" ]]; then
-            echo "[info] Skipping ${key} (${se_type} requires full AOSP CIL sepolicy build)"
-            continue
-        fi
-        if ! grep -Fq "${key}" "${VFC}"; then
-            printf "%s\n" "${line}" >> "${VFC}"
-        fi
-    done < "${REPO_ROOT}/04_sepolicy/vendor/file_contexts"
-    set_xattr "${VFC}" "u:object_r:file_contexts_file:s0"
+echo "==> [5/6] Injecting Enforcing CIL rules, file_contexts, and property_contexts into /vendor/etc/selinux"
+python3 "${SCRIPT_DIR}/patch_vendor_selinux_cil.py" "${MNT_DIR}/etc/selinux"
+chown 0:0 "${MNT_DIR}/etc/selinux/vendor_sepolicy.cil" \
+          "${MNT_DIR}/etc/selinux/vendor_file_contexts" \
+          "${MNT_DIR}/etc/selinux/vendor_property_contexts"
+chmod 0644 "${MNT_DIR}/etc/selinux/vendor_sepolicy.cil" \
+           "${MNT_DIR}/etc/selinux/vendor_file_contexts" \
+           "${MNT_DIR}/etc/selinux/vendor_property_contexts"
+set_xattr "${MNT_DIR}/etc/selinux/vendor_sepolicy.cil" "u:object_r:vendor_configs_file:s0"
+set_xattr "${MNT_DIR}/etc/selinux/vendor_file_contexts" "u:object_r:file_contexts_file:s0"
+set_xattr "${MNT_DIR}/etc/selinux/vendor_property_contexts" "u:object_r:vendor_configs_file:s0"
+
+echo "==> [6/6] Setting SELinux exec domain xattrs on Health HAL, powerct, and gpu_bpf_compat binaries"
+for health_bin in \
+    "${MNT_DIR}/bin/hw/android.hardware.health-service.hisi" \
+    "${MNT_DIR}/bin/hw/android.hardware.health-service.example"; do
+    if [[ -f "${health_bin}" ]]; then
+        set_xattr "${health_bin}" "u:object_r:hal_health_default_exec:s0"
+        echo "  labeled $(basename "${health_bin}") -> hal_health_default_exec"
+    fi
+done
+
+if [[ -f "${MNT_DIR}/bin/powerct" ]]; then
+    set_xattr "${MNT_DIR}/bin/powerct" "u:object_r:vendor_powerct_exec:s0"
+    echo "  labeled powerct -> vendor_powerct_exec"
 fi
 
-if [[ -f "${MNT_DIR}/bin/hw/android.hardware.health-service.example" ]]; then
-    set_xattr "${MNT_DIR}/bin/hw/android.hardware.health-service.example" "u:object_r:hal_health_default_exec:s0"
+if [[ -f "${MNT_DIR}/bin/gpu_bpf_compat" ]]; then
+    set_xattr "${MNT_DIR}/bin/gpu_bpf_compat" "u:object_r:vendor_gpu_bpf_compat_exec:s0"
+    echo "  labeled gpu_bpf_compat -> vendor_gpu_bpf_compat_exec"
 fi
 
 sync
@@ -166,4 +215,4 @@ trap - EXIT
 rmdir "${MNT_DIR}"
 e2fsck -yf "${OUT_IMG}" || true
 
-echo "SUCCESS: Patched vendor image written to ${OUT_IMG}"
+echo "SUCCESS: Patched Enforcing-ready vendor image written to ${OUT_IMG}"

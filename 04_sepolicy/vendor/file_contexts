@@ -1,7 +1,10 @@
-# Critical Enforcing domain transition fix:
-# AOSP file_contexts only labels android.hardware.health-service.default, leaving
-# Huawei Kirin's android.hardware.health-service.example stuck in u:r:init:s0!
+# Critical Enforcing domain transition fixes:
+# Huawei Kirin's Health HAL binary is android.hardware.health-service.hisi (plus .example fallback),
+# and powerct / gpu_bpf_compat require dedicated vendor exec types so init never blocks them.
+/vendor/bin/hw/android\.hardware\.health-service\.hisi      u:object_r:hal_health_default_exec:s0
 /vendor/bin/hw/android\.hardware\.health-service\.example   u:object_r:hal_health_default_exec:s0
+/vendor/bin/powerct                                         u:object_r:vendor_powerct_exec:s0
+/vendor/bin/gpu_bpf_compat                                  u:object_r:vendor_gpu_bpf_compat_exec:s0
 
 # SmartPA character device (/dev/smartpakit)
 /dev/smartpakit                                             u:object_r:smartpakit_device:s0
