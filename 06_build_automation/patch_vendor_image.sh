@@ -167,12 +167,29 @@ for uev_file in "${MNT_DIR}/ueventd.rc" "${MNT_DIR}/etc/ueventd.rc"; do
     fi
 done
 
-echo "==> [4/6] Enabling SurfaceFlinger sync framework in /vendor/build.prop"
+echo "==> [4/6] Enabling SurfaceFlinger sync & authentic Schumann 3-500 nits brightness config"
+mkdir -p "${MNT_DIR}/etc/displayconfig"
+chown 0:0 "${MNT_DIR}/etc/displayconfig"
+chmod 0755 "${MNT_DIR}/etc/displayconfig"
+set_xattr "${MNT_DIR}/etc/displayconfig" "u:object_r:vendor_configs_file:s0"
+for ddc_name in display_port_0.xml display_0.xml default.xml; do
+    cp -f "${REPO_ROOT}/03_device_huawei_schumann/overrides/displayconfig/default.xml" \
+        "${MNT_DIR}/etc/displayconfig/${ddc_name}"
+    chown 0:0 "${MNT_DIR}/etc/displayconfig/${ddc_name}"
+    chmod 0644 "${MNT_DIR}/etc/displayconfig/${ddc_name}"
+    set_xattr "${MNT_DIR}/etc/displayconfig/${ddc_name}" "u:object_r:vendor_configs_file:s0"
+done
+
 if [[ -f "${MNT_DIR}/build.prop" ]]; then
     if grep -q "^ro\.surface_flinger\.running_without_sync_framework=" "${MNT_DIR}/build.prop"; then
         sed -i 's/^ro\.surface_flinger\.running_without_sync_framework=.*/ro.surface_flinger.running_without_sync_framework=false/' "${MNT_DIR}/build.prop"
     else
         printf "\nro.surface_flinger.running_without_sync_framework=false\n" >> "${MNT_DIR}/build.prop"
+    fi
+    if grep -q "^sys\.brightness\.disable_gamma_conversion=" "${MNT_DIR}/build.prop"; then
+        sed -i 's/^sys\.brightness\.disable_gamma_conversion=.*/sys.brightness.disable_gamma_conversion=true/' "${MNT_DIR}/build.prop"
+    else
+        printf "sys.brightness.disable_gamma_conversion=true\n" >> "${MNT_DIR}/build.prop"
     fi
     set_xattr "${MNT_DIR}/build.prop" "u:object_r:vendor_file:s0"
 fi

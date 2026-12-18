@@ -26,8 +26,17 @@
   2. 在 `setup.c` 新增非阻斷式 `builtin_dtb_sync_bootloader_panel()`，於 `early_init_dt_scan()` 前自動讀取華為 Bootloader FDT 的實際面板（BOE DVT2 或 INX），動態切換 `/huawei,lcd_config` 對應節點 `status = "ok"` 與 `/huawei,lcd_panel/lcd_panel_type`；並於 `BR_POWERON_CHARGE` 時自動轉換 `androidboot.mode=charger`。
   3. 在 `lcd_kit_disp.c` 保留 `lcd_kit_ensure_panel_device()` 雙重保險。
 
-### 3. 螢幕亮度調整失靈修復 (`RT8555` / `LP8556` / `hisi_blpwm`)
-- 修復 `rt8555_probe()` 與 `lp8556_probe()` 將 I2C 測試讀值寫入 `&g_bl_info.reg[0]` 導致覆蓋 DTS `rt8555_control_mode = <0xc3>`（退回 PWM 模式導致 I2C 調光失效）的致命 Bug；消除關屏 `!g_init_status` 時的 I2C 寫入報錯；補齊 `hisi_blpwm_set_bl()` 的 `get_backlight_level()` 精度換算與防下溢保護。
+### 3. 螢幕亮度調整失靈、0–10% 低亮度死區與原廠 `3.0–500.0 nits` 曲線校準 (`RT8555` / `LP8556` / `hisi_blpwm` / `DisplayDeviceConfig`)
+- **I2C 調光失靈修復（`0006`）：** 修復 `rt8555_probe()` 與 `lp8556_probe()` 將 I2C 測試讀值寫入 `&g_bl_info.reg[0]` 導致覆蓋 DTS `rt8555_control_mode = <0xc3>`（退回 PWM 模式導致 I2C 調光失效）的致命 Bug；消除關屏 `!g_init_status` 時的 I2C 寫入報錯。
+- **Bootloader DTO 原廠背光與最高亮度參數同步（[`0007-display-boedvt2-factory-dto-color-and-low-brightness.patch`](02_kernel_huawei_kirin980/0007-display-boedvt2-factory-dto-color-and-low-brightness.patch)）：**
+  - `builtin_custom_dtb.S` 緩衝擴充至 `64 KiB`，並在 `setup.c` 的 `builtin_dtb_sync_bootloader_panel()` 自動從本機 Bootloader DTO (`original_fdt`) 同步當前螢幕節點的 `lcd-kit,panel-bl-min` (`75`)、`lcd-kit,panel-bl-max`（6 串 LED 工程版 DTO `4095` 與 4 串 LED 版 DTO `3932` 自動精準對齊）、`lcd-kit,panel-bl-def` (`1638`)、`lcd-kit,imax-lcd-luminance` (`500`)、`lcd-kit,imin-lcd-luminance` (`3`)、`lcd-kit,panel-on-cmds` 以及 `realtek,rt8555` / `ti,lp8556` 電氣電流暫存器設定。
+- **徹底消除 0–10% 亮度滑桿死區與假 Pixel 亮度表（`0007` + [`03_device_huawei_schumann/overrides/displayconfig/default.xml`](03_device_huawei_schumann/overrides/displayconfig/default.xml)）：**
+  - **雙重根因：** (1) 原版 `vendor` RRO 套用了 Google Pixel 的線性 `2.73..389.7 nits` 表（錯誤壓低最高亮度且使 Android HLG 曲線在 0–10% 滑桿區間透過 8-bit Light HAL 僅輸出 `byteVal = 1..2`）；(2) 核心 `hisi_blpwm.c` 將所有 `< bl_min (75)` 的非零值直接死鎖截斷為 `75`，導致 0–10%+ 完全無亮度變化。
+  - **修法：** 於核心 `hisi_blpwm.c` 實作 `hisi_blpwm_map_ap_backlight()`，採用華為原廠 `backlight_linear_to_exponential.h` (`level_map[idx_min..2047]`) 指數感知曲線將非零背光平滑映射至硬體 `[bl_min..bl_max]` (`3.0..500.0 nits`)，搭配 `rt8555_set_backlight()` 四捨五入 10-bit 換算；並在 `/vendor/etc/displayconfig/` 安裝精確匹配的 Schumann 原廠 `3.0..500.0 nits` `DisplayDeviceConfig`（完整釋放 500 nits 峰值自動亮度）與 `sys.brightness.disable_gamma_conversion=true`（讓 0–10% 區間擁有 26 階獨立步進，每 1% 滑動皆平滑改變實體背光）。
+
+### 3.5 BOE DVT2 工程版螢幕原廠 3D GMP / IGM / Gamma / XCC 硬體顯色校準（`0007`）
+- **根因：** Kirin 980 (DSS V501) 的 `init_acm()` 為空函式，硬體色彩管理完全由 DPP 管線的 **17×17×17 (4,913 點) 36-bit 3D `GMP` 色彩映射引擎 + `IGM` + `XCC` + `Gamma`** 負責。上游核心 `lcd_kit_effect.h` 缺少 `SCM_BOEDVT2_NT35523_10P7_PANEL` 分支（誤退回 Mate 20 預設表），且 `init_igm_gmp_xcc_gm()` 將 `GMP_EN` 寫死為 `0`、`hisi_effect_lcp_set_reg()` 甚至在前兩幀將 A/B 緩衝區覆寫為 Mate 20 AMOLED 的 `gmp_lut_table_low32bit_init`。
+- **修法：** 直接提取華為原廠 `/odm/etc/display/effect/displayengine/engine_gmp_BOEDVT2_NT35523_10p7_VIDEO_TFT_1600_x_2560.xml` 的 **BOE DVT2 工程版專屬 4,913 點 36-bit 3D GMP 校準表**（同時為零售版 INX 獨立配置 `engine_gmp_INX_...xml`，兩者絕不混用），連同對應的 ODM `engine_igamma.xml` / `engine_gamma.xml` / `engine_xcc.xml` 與原廠 DTO `acm` 屬性寫入 `scm_boedvt2_nt35523_10p7_1600p_video.h` 及 `lcd_kit_effect.h`，並於開機與每次喚醒時自動寫入雙 A/B 緩衝區並開啟 `GMP_EN = 1`。
 
 ### 4. 指紋待機 0% CPU 假中斷風暴硬體遮罩、Hi1103 Wi-Fi 省電、USB MTP 與關機充電動畫
 - [`0002-usb-gadget-f_mtp-fix-os-desc-binding-and-reduce-bulk.patch`](02_kernel_huawei_kirin980/0002-usb-gadget-f_mtp-fix-os-desc-binding-and-reduce-bulk.patch)：修正 `f_mtp` Microsoft OS Descriptor `if_id` 綁定、`64 KiB` bulk buffer，並對 `drivers/usb/gadget/hw_controlrequest_handle.c` 未知請求日誌限流。
@@ -73,7 +82,7 @@
 ## 四、目錄結構
 
 - [`01_system_zygote/`](01_system_zygote/) — 可選的 Android 17 Rust `zygote` 靜默防護修補
-- [`02_kernel_huawei_kirin980/`](02_kernel_huawei_kirin980/) — `Huawei-Dev/android_kernel_huawei_kirin980` (`android@17`) 6 個零偏移核心修補 (`0001`..`0006`)
+- [`02_kernel_huawei_kirin980/`](02_kernel_huawei_kirin980/) — `Huawei-Dev/android_kernel_huawei_kirin980` (`android@17`) 7 個零偏移核心修補 (`0001`..`0007`)
 - [`03_device_huawei_schumann/`](03_device_huawei_schumann/) — `device/huawei/schumann` (`kirin980`) 配置覆寫與 `hi3660` 參考 patch
 - [`04_sepolicy/`](04_sepolicy/) — 通過 AOSP `neverallow` 檢查的完整 SELinux Enforcing 策略集
 - [`06_build_automation/`](06_build_automation/) — 跨平台 `kernel_img_tool.py`、`build_kernel_uniloader.sh`、`patch_vendor_image.sh`、`repack_full_rom_zip.sh`、`github_cloud_builder.py`

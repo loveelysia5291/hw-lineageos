@@ -26,7 +26,7 @@ jobs:
 
       - name: Validate shell scripts, Python tools, modern secilc 3.8+ build & LF line endings
         run: |
-          for f in 06_build_automation/*.sh 06_build_automation/*.py 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 04_sepolicy/vendor/file_contexts; do
+          for f in 06_build_automation/*.sh 06_build_automation/*.py 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 03_device_huawei_schumann/overrides/displayconfig/*.xml 04_sepolicy/vendor/file_contexts; do
             if grep -q $'\r' "${f}"; then
               echo "::error::CRLF detected in ${f}"
               exit 1
