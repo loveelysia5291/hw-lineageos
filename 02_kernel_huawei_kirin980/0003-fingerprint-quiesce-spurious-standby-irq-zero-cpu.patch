@@ -1,240 +1,57 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
-Date: Fri, 18 Dec 2026 21:20:00 +0800
-Subject: [PATCH 3/9] fingerprint: quiesce spurious standby IRQ storm and coalesce awake noise
+Date: Fri, 18 Dec 2026 22:12:00 +0800
+Subject: [PATCH 3/9] fingerprint: preserve screen-off wakeup IRQ and filter low glitches
 
-On Schumann (SCM-W09) with CDFinger FPS1256S (fpkit_cdfinger_fps1256s_ta.sec),
-the signed TrustZone TA resets trigger_val to 0xdf on every finger-detect arm,
-causing a ~24 ms false hardware interrupt loop whenever authentication is active:
+Keep IRQF_NO_SUSPEND + enable_irq_wake() active when the display is blanked so
+screen-off fingerprint unlock always wakes and unlocks the device immediately,
+even after extended screen-off standby.
 
-1. Drop IRQF_NO_SUSPEND (relying on standard enable_irq_wake()) and filter
-   IRQ_GPIO_LOW transient glitches unconditionally before taking ttw_wl.
-2. Always register fb_fp_notify so fb_blanked is tracked even when
-   fingerprint,notify_enable is 0 in DTS.
-3. Do NOT reset irq_storm_cnt in fp_ioc_enable_irq() / fp_ioc_disable_irq(),
-   because fingerprint.kirin980.so toggles DISABLE_IRQ + ENABLE_IRQ on every
-   capture iteration (~70-100 ms), which previously prevented irq_storm_cnt
-   from ever reaching FP_IRQ_STORM_THRESHOLD.
-4. When >= 5 IRQs arrive within 500 ms while the display is blanked, mask the
-   hardware IRQ line once via atomic irq_storm_masked + disable_irq_nosync()
-   (0% standby CPU, 0 GIC/TEE wakeups). On FB_BLANK_UNBLANK, if the IRQ was
-   storm-masked, unmask it and emit sysfs_notify("irq") immediately even when
-   notify_enable is 0 so userspace clears the latched INT pin over SPI.
-5. While awake in an IRQ storm, coalesce via msleep_interruptible(220) (S state,
-   no D-state loadavg inflation) and still emit sysfs_notify("irq") so rising-
-   edge INT never latches high while dropping HAL CPU from ~82% to ~5%.
+1. Filter transient IRQ_GPIO_LOW glitches unconditionally before acquiring
+   fpc_ttw_wl so falling-edge noise never holds the wakeup source.
+2. Trim FPC_TTW_HOLD_TIME from 1000 ms to 300 ms (covering the ~140 ms TEE
+   capture + match + PowerManager wakeup path, while fp_ioc_enable_irq()
+   relaxes ttw_wl immediately upon re-arm).
+3. Deliver sysfs_notify("irq") with zero kernel delay so CDFinger FPS1256S
+   TrustZone TA (set_algo_irq_convergence) measures the true ~24 ms hardware
+   IRQ gap and converges trigger_val naturally, while userspace backoff on
+   FPC_LIB_FINGER_LOST (fingerprint.schumann.so) throttles idle CPU load.
 ---
 diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
-index 4a31633..2bd1b3b 100644
+index 4a31633..68e01c9 100644
 --- a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
 +++ b/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
-@@ -34,6 +34,7 @@
- #include <linux/platform_device.h>
- #include <linux/hisi/hw_cmdline_parse.h>
- #include <media/huawei/hw_extern_pmic.h>
-+#include <linux/jiffies.h>
- #include <linux/slab.h>
- #include <linux/atomic.h>
- #include <linux/hisi/hisi_cpufreq_lowtemp.h>
-@@ -761,6 +762,29 @@ static int stylus_pen_notify_fp(struct notifier_block *nb,
- 	return FP_RETURN_SUCCESS;
- }
- 
-+static bool fingerprint_unmask_storm_irq(struct fp_data *fp)
-+{
-+	if (fp && atomic_xchg(&fp->irq_storm_masked, 0) == 1) {
-+		enable_irq(gpio_to_irq(fp->irq_gpio));
-+		return true;
-+	}
-+	return false;
-+}
-+
-+static bool fingerprint_is_irq_storm(struct fp_data *fp)
-+{
-+	unsigned long now = jiffies;
-+	unsigned long window = msecs_to_jiffies(FP_IRQ_STORM_WINDOW_MS);
-+
-+	if (fp->last_irq_jiffies && time_before(now, fp->last_irq_jiffies + window))
-+		fp->irq_storm_cnt++;
-+	else
-+		fp->irq_storm_cnt = 0;
-+
-+	fp->last_irq_jiffies = now;
-+	return fp->irq_storm_cnt >= FP_IRQ_STORM_THRESHOLD;
-+}
-+
- static irqreturn_t fingerprint_irq_handler(int irq, void *handle)
- {
- 	struct fp_data *fp = handle;
-@@ -773,13 +797,36 @@ static irqreturn_t fingerprint_irq_handler(int irq, void *handle)
+@@ -773,15 +773,14 @@ static irqreturn_t fingerprint_irq_handler(int irq, void *handle)
  		pr_err("%s: USE_TP_IRQ\n", __func__);
  		return IRQ_HANDLED;
  	}
--	if (fp->wakeup_enabled)
--		__pm_wakeup_event(&fp->ttw_wl, FPC_TTW_HOLD_TIME);
-+	/* Ignore transient falling/low glitches on all boards without waking userspace */
++	/* Filter transient low glitches on all boards before taking wakeup source */
 +	irq_gpio = gpio_get_value(fp->irq_gpio);
 +	if (irq_gpio == IRQ_GPIO_LOW)
 +		return IRQ_HANDLED;
++
+ 	if (fp->wakeup_enabled)
+ 		__pm_wakeup_event(&fp->ttw_wl, FPC_TTW_HOLD_TIME);
  
 -	if (fp->irq_custom_scheme == FP_IRQ_SCHEME_ONE) {
 -		irq_gpio = gpio_get_value(fp->irq_gpio);
 -		if (irq_gpio == IRQ_GPIO_LOW)
-+	/*
-+	 * On Schumann (SCM-W09) with fingerprint enrolled, CDFinger TEE wait_finger_down
-+	 * enters a ~24 ms false-IRQ storm. When display is blanked, mask the hardware
-+	 * IRQ line at the GIC/GPIO controller (0% standby CPU, 0 TEE/HAL wakeups)
-+	 * and re-arm + clear latched INT on display unblank. While awake, coalesce
-+	 * in S-state sleep and still notify userspace so rising-edge INT never latches.
-+	 */
-+	if (fingerprint_is_irq_storm(fp)) {
-+#if defined(CONFIG_FB)
-+		if (READ_ONCE(fp->fb_blanked)) {
-+			if (atomic_cmpxchg(&fp->irq_storm_masked, 0, 1) == 0) {
-+				hwlog_warn("%s: blanked spurious IRQ storm, masking IRQ until unblank\n",
-+					__func__);
-+				disable_irq_nosync(gpio_to_irq(fp->irq_gpio));
-+			}
- 			return IRQ_HANDLED;
-+		}
-+#endif
-+		if (fp->irq_storm_cnt == FP_IRQ_STORM_THRESHOLD)
-+			hwlog_warn("%s: spurious IRQ storm while awake, coalescing\n", __func__);
-+		msleep_interruptible(FP_IRQ_STORM_BACKOFF_AWAKE_MS);
-+		/* Refresh timestamp after sleep so sustained awake storms stay coalesced */
-+		fp->last_irq_jiffies = jiffies;
-+	} else if (fp->wakeup_enabled) {
-+		__pm_wakeup_event(&fp->ttw_wl, FPC_TTW_HOLD_TIME);
- 	}
- 
+-			return IRQ_HANDLED;
+-	}
+-
  	sysfs_notify(&fp->pf_dev->dev.kobj, NULL,
-@@ -1327,6 +1374,7 @@ static void fp_ioc_enable_irq(struct fp_data *fp)
- 	fp_ready_flg = true;
- 	if (fp->ttw_wl.active)
- 		__pm_relax(&fp->ttw_wl);
-+	fingerprint_unmask_storm_irq(fp);
- 	if (fp->irq_enabled == true) {
- 		hwlog_info("%s fp irq already enable", __func__);
- 		return;
-@@ -1347,6 +1395,7 @@ static void fp_ioc_disable_irq(struct fp_data *fp)
- 		hwlog_info("%s fp irq already disable", __func__);
- 		return;
- 	}
-+	fingerprint_unmask_storm_irq(fp);
- 	disable_irq(gpio_to_irq(fp->irq_gpio));
- 	fp->irq_enabled = false;
- }
-@@ -2181,11 +2230,14 @@ static int fingerprint_device_init(struct fp_data *fp, struct device *dev)
- 	int ret = FP_RETURN_SUCCESS;
- 	int pen_ret = FP_RETURN_SUCCESS;
- 
--	irqf = IRQF_TRIGGER_RISING | IRQF_ONESHOT | IRQF_NO_SUSPEND;
-+	/* Use standard enable_irq_wake() without IRQF_NO_SUSPEND so Linux
-+	 * suspend_device_irqs() manages late suspend/resume cleanly.
-+	 */
-+	irqf = IRQF_TRIGGER_RISING | IRQF_ONESHOT;
- 
- 	if (fp->irq_custom_scheme == FP_IRQ_SCHEME_ONE)
- 		irqf = IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING |
--			IRQF_ONESHOT | IRQF_NO_SUSPEND;
-+			IRQF_ONESHOT;
- 
- 	device_init_wakeup(dev, true);
- 	wakeup_source_init(&fp->ttw_wl, "fpc_ttw_wl");
-@@ -2205,6 +2257,7 @@ static int fingerprint_device_init(struct fp_data *fp, struct device *dev)
- 		return ret;
- 	}
- 
-+	atomic_set(&fp->irq_storm_masked, 0);
- 	/* Request that the interrupt should be wakeable */
- 	enable_irq_wake(gpio_to_irq(fp->irq_gpio));
- 	fp->wakeup_enabled = true;
-@@ -2252,9 +2305,18 @@ static int fb_notifier_callback(struct notifier_block *self,
- 	if (event_data->data && (event == FB_EVENT_BLANK) &&
- 		(event_data->info == registered_fb[0])) {
- 		blank = event_data->data;
--		if (*blank == FB_BLANK_UNBLANK && fingerprint->irq_enabled == true) {
--			hwlog_info("%s fingerprint fb unblank\n", __func__);
--			sysfs_notify(&fingerprint->pf_dev->dev.kobj, NULL, "irq");
-+		WRITE_ONCE(fingerprint->fb_blanked, (*blank != FB_BLANK_UNBLANK));
-+		if (*blank == FB_BLANK_UNBLANK) {
-+			bool was_masked = fingerprint_unmask_storm_irq(fingerprint);
-+
-+			fingerprint->irq_storm_cnt = 0;
-+			if ((was_masked ||
-+			     fingerprint->notify_enable == FP_UNBLANK_NOTIFY_ENABLE) &&
-+			    fingerprint->irq_enabled == true) {
-+				hwlog_info("%s fingerprint fb unblank (was_masked=%d)\n",
-+					__func__, was_masked);
-+				sysfs_notify(&fingerprint->pf_dev->dev.kobj, NULL, "irq");
-+			}
- 		}
- 	}
- 
-@@ -2344,17 +2406,16 @@ static int fingerprint_probe(struct platform_device *pdev)
- 		goto exit;
- 
- 	ret = fingerprint_device_init(fp, dev);
-+	if (ret != FP_RETURN_SUCCESS)
-+		goto exit;
- 
- #if defined(CONFIG_FB)
--	if (fp->notify_enable == FP_UNBLANK_NOTIFY_ENABLE) {
--		fp->fb_fp_notify.next = NULL;
--		fp->fb_fp_notify.priority = -1;
--		fp->fb_fp_notify.notifier_call = fb_notifier_callback;
--		ret = fb_register_client(&fp->fb_fp_notify);
--		if (ret)
--			hwlog_err("fp register fb_notifier fail: %d,enable value:%d\n",
--				ret, fp->notify_enable);
--	}
-+	fp->fb_fp_notify.next = NULL;
-+	fp->fb_fp_notify.priority = -1;
-+	fp->fb_fp_notify.notifier_call = fb_notifier_callback;
-+	if (fb_register_client(&fp->fb_fp_notify))
-+		hwlog_err("fp register fb_notifier fail, enable value:%d\n",
-+			fp->notify_enable);
- #endif
- 
- exit:
-@@ -2394,10 +2455,8 @@ static int fingerprint_remove(struct platform_device *pdev)
- 		ts_event_notifier_unregister(&pen_nb);
- 
- #if defined(CONFIG_FB)
--	if (fp->notify_enable == FP_UNBLANK_NOTIFY_ENABLE) {
--		if (fb_unregister_client(&fp->fb_fp_notify))
--			hwlog_info("%s fb_unregister_client error\n", __func__);
--	}
-+	if (fb_unregister_client(&fp->fb_fp_notify))
-+		hwlog_info("%s fb_unregister_client error\n", __func__);
- #endif
- 	sysfs_remove_group(&fp->pf_dev->dev.kobj, &attribute_group);
- 	cdev_del(&fp->cdev);
+ 		dev_attr_irq.attr.name);
+ 	return IRQ_HANDLED;
 diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.h b/drivers/huawei_platform/sensor/fingerprint/fingerprint.h
-index 5f19861..5fa2017 100644
+index 5f19861..048e694 100644
 --- a/drivers/huawei_platform/sensor/fingerprint/fingerprint.h
 +++ b/drivers/huawei_platform/sensor/fingerprint/fingerprint.h
-@@ -53,7 +53,10 @@
+@@ -53,7 +53,7 @@
  #define NAVIGATION_ADJUST_TURN180 180
  #define NAVIGATION_ADJUST_TURN270 270
  
 -#define FPC_TTW_HOLD_TIME 1000
-+#define FPC_TTW_HOLD_TIME 250
-+#define FP_IRQ_STORM_WINDOW_MS 500
-+#define FP_IRQ_STORM_THRESHOLD 5
-+#define FP_IRQ_STORM_BACKOFF_AWAKE_MS 220
++#define FPC_TTW_HOLD_TIME 300
  #define FP_DEV_NAME      "fingerprint"
  #define FP_CLASS_NAME    "fpsensor"
  #define FP_IOC_MAGIC     'f'  /* define magic number */
-@@ -195,7 +198,11 @@ struct fp_data {
- #if defined(CONFIG_FB)
- 	struct notifier_block fb_fp_notify;
- 	unsigned int notify_enable;
-+	bool fb_blanked;
- #endif
-+	unsigned long last_irq_jiffies;
-+	unsigned int irq_storm_cnt;
-+	atomic_t irq_storm_masked;
- };
- 
- #ifdef CONFIG_LLT_TEST

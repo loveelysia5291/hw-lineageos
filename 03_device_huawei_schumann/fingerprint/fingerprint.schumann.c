@@ -7,13 +7,15 @@
  * Loaded via ro.hardware.fingerprint=schumann by Huawei's HIDL service
  * (vendor.huawei.hardware.biometrics.fingerprint@2.1-service). Delegates
  * hardware operations directly to the unmodified stock module
- * (/vendor/lib64/hw/fingerprint.kirin980.so) and filters spurious callbacks
- * emitted by CDFinger's uncalibrated 0xdf interrupt loop:
- *   - FINGERPRINT_ACQUIRED_TOO_FAST (5) on idle FPC_LIB_FINGER_LOST noise,
- *     matching stock EMUI 10 HwFingerprintService lockscreen filtering so AOSP
- *     Keyguard / BiometricPrompt is not spammed with "Keep finger on sensor".
- *   - Huawei-proprietary FINGERPRINT_ACQUIRED_VENDOR 2001/2002 (finger down/up)
- *     codes that AOSP FingerprintService logs as "Invalid acquired message".
+ * (/vendor/lib64/hw/fingerprint.kirin980.so) and handles CDFinger's
+ * uncalibrated 0xdf false-interrupt loop cleanly in userspace:
+ *   - Suppresses FINGERPRINT_ACQUIRED_TOO_FAST (5) on idle FPC_LIB_FINGER_LOST
+ *     noise (matching stock EMUI 10 HwFingerprintService) and sleeps 160 ms
+ *     AFTER capture completes (preserving the exact ~24 ms hardware IRQ gap
+ *     for TEE set_algo_irq_convergence while keeping screen-off & screen-on
+ *     fingerprint unlock active 24/7 with low CPU usage).
+ *   - Suppresses Huawei-proprietary FINGERPRINT_ACQUIRED_VENDOR 2001/2002
+ *     (finger down/up) codes that AOSP logs as "Invalid acquired message".
  */
 
 #include <stddef.h>
@@ -23,6 +25,7 @@
 extern void *dlopen(const char *filename, int flags);
 extern void *dlsym(void *handle, const char *symbol);
 extern const char *dlerror(void);
+extern int usleep(uint32_t usec);
 
 #define ANDROID_LOG_INFO  4
 #define ANDROID_LOG_ERROR 6
@@ -37,6 +40,9 @@ extern int __android_log_print(int prio, const char *tag, const char *fmt, ...);
 #define HARDWARE_HAL_API_VERSION 0x0100U
 
 #define VENDOR_FP_MODULE_PATH "/vendor/lib64/hw/fingerprint.kirin980.so"
+
+/* Post-capture idle backoff on FPC_LIB_FINGER_LOST (160 ms -> <160 ms screen-off unlock) */
+#define SCHUMANN_FALSE_IRQ_BACKOFF_US 160000U
 
 struct hw_module_t;
 struct hw_device_t;
@@ -138,8 +144,11 @@ static void schumann_notify_filter(const fingerprint_msg_t *msg)
 
     if (msg->type == FINGERPRINT_ACQUIRED) {
         int32_t info = msg->data.acquired.acquired_info;
-        if (info == FINGERPRINT_ACQUIRED_TOO_FAST ||
-            info == HUAWEI_FP_ACQUIRED_FINGER_DOWN ||
+        if (info == FINGERPRINT_ACQUIRED_TOO_FAST) {
+            usleep(SCHUMANN_FALSE_IRQ_BACKOFF_US);
+            return;
+        }
+        if (info == HUAWEI_FP_ACQUIRED_FINGER_DOWN ||
             info == HUAWEI_FP_ACQUIRED_FINGER_UP) {
             return;
         }
