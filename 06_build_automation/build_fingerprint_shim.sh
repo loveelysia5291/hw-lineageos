@@ -21,6 +21,18 @@ fi
 TMP_DIR="$(mktemp -d /tmp/fp_shim_build.XXXXXX)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
+cat > "${TMP_DIR}/libc_stub.c" <<'EOF'
+int usleep(unsigned int usec) { (void)usec; return 0; }
+EOF
+
+cat > "${TMP_DIR}/libc.map" <<'EOF'
+LIBC {
+    global:
+        usleep;
+    local: *;
+};
+EOF
+
 cat > "${TMP_DIR}/libdl_stub.c" <<'EOF'
 void *dlopen(const char *filename, int flags) { (void)filename; (void)flags; return 0; }
 void *dlsym(void *handle, const char *symbol) { (void)handle; (void)symbol; return 0; }
@@ -51,12 +63,14 @@ LIBLOG {
 };
 EOF
 
+"${CC_BIN}" -shared -fPIC -nostdlib     -Wl,-soname,libc.so     -Wl,--version-script="${TMP_DIR}/libc.map"     "${TMP_DIR}/libc_stub.c" -o "${TMP_DIR}/libc.so"
+
 "${CC_BIN}" -shared -fPIC -nostdlib     -Wl,-soname,libdl.so     -Wl,--version-script="${TMP_DIR}/libdl.map"     "${TMP_DIR}/libdl_stub.c" -o "${TMP_DIR}/libdl.so"
 
 "${CC_BIN}" -shared -fPIC -nostdlib     -Wl,-soname,liblog.so     -Wl,--version-script="${TMP_DIR}/liblog.map"     "${TMP_DIR}/liblog_stub.c" -o "${TMP_DIR}/liblog.so"
 
 mkdir -p "$(dirname "${OUT_SO}")"
 
-"${CC_BIN}" -std=c11 -O2 -fPIC -shared -nostdlib     -Wall -Wextra -Werror -fvisibility=hidden     -Wl,-soname,fingerprint.schumann.so     -Wl,--hash-style=gnu     -Wl,--no-undefined     "${SRC_C}"     -L"${TMP_DIR}" -ldl -llog     -o "${OUT_SO}"
+"${CC_BIN}" -std=c11 -O2 -fPIC -shared -nostdlib     -Wall -Wextra -Werror -fvisibility=hidden     -Wl,-soname,fingerprint.schumann.so     -Wl,--hash-style=gnu     -Wl,--no-undefined     "${SRC_C}"     -L"${TMP_DIR}" -lc -ldl -llog     -o "${OUT_SO}"
 
 echo "[info] Built Bionic AArch64 HAL module: ${OUT_SO} ($(stat -c%s "${OUT_SO}") bytes)"
