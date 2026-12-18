@@ -85,7 +85,7 @@ fi
 
 echo "[info] Kernel HEAD: $(git -C "${KERNEL_SRC}" log -1 --oneline)"
 
-for patch_file in "${REPO_ROOT}/02_kernel_huawei_kirin980"/000*.patch; do
+for patch_file in "${REPO_ROOT}/02_kernel_huawei_kirin980"/00*.patch; do
     echo "  -> Applying $(basename "${patch_file}")"
     git -C "${KERNEL_SRC}" apply --check "${patch_file}"
     git -C "${KERNEL_SRC}" apply "${patch_file}"

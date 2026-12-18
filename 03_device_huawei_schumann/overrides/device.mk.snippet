@@ -1,3 +1,11 @@
+# Official LineageOS stock EMUI 10 C636 release-keys fingerprint & Android 9 (API 28) shipping level
+# Fixes WHSCM -> HWSCM typo so Google Checkin & GmsCompliance certify the device natively without spoofing hooks
+BUILD_FINGERPRINT := HUAWEI/SCM-W09/HWSCM:10/HUAWEISCM-W09/10.0.0.230C636:user/release-keys
+PRODUCT_BUILD_PROP_OVERRIDES += \
+    BUILD_FINGERPRINT=HUAWEI/SCM-W09/HWSCM:10/HUAWEISCM-W09/10.0.0.230C636:user/release-keys \
+    PRIVATE_BUILD_DESC="SCM-W09-user 10.0.0 HUAWEISCM-W09 230-OVS-LGRP3 release-keys"
+PRODUCT_SHIPPING_API_LEVEL := 28
+
 # Offline charger graphic assets required by android.hardware.health-service.example (--charger)
 PRODUCT_PACKAGES += \
     charger_res_images_vendor \

@@ -39,18 +39,20 @@ jobs:
             06_build_automation/github_cloud_builder.py \
             06_build_automation/kernel_img_tool.py \
             06_build_automation/mega_dl.py \
+            06_build_automation/patch_build_props.py \
             06_build_automation/patch_vendor_selinux_cil.py \
             06_build_automation/sdat_tool.py \
             06_build_automation/sign_ota_zip.py
           python3 -c 'import os, shutil, sys, tempfile, zipfile; sys.path.insert(0, "06_build_automation"); import sign_ota_zip as s; d = tempfile.mkdtemp(); zp = os.path.join(d, "t.zip"); zf = zipfile.ZipFile(zp, "w"); zf.writestr("a.txt", "ok"); zf.close(); s.sign_whole_ota_zip(zp, s.DEFAULT_CERT, s.DEFAULT_KEY); shutil.rmtree(d)'
           python3 -c 'import shutil, sys, tempfile; sys.path.insert(0, "06_build_automation"); from compile_split_sepolicy import ensure_modern_secilc; d = tempfile.mkdtemp(); s = ensure_modern_secilc(d); print("Verified modern secilc:", s); shutil.rmtree(d)'
+          python3 -c 'import sys; sys.path.insert(0, "06_build_automation"); import patch_build_props as p; s = p.normalize_build_prop_text("ro.system.build.fingerprint=Huawei/lineage_schumann/schumann:17/a/b:userdebug/release-keys\nro.build.fingerprint=HUAWEI/SCM-W09/WHSCM:10/HUAWEISCM-W09/10.0.0.230C636:user/release-keys\nro.product.first_api_level=29\n"); assert "WHSCM" not in s and "lineage_schumann" not in s and "first_api_level=28" in s and s.count(p.STOCK_FINGERPRINT) == 2'
 
       - name: Verify Huawei-Dev/android_kernel_huawei_kirin980 (android@17) patches & SCM_W09 DTB
         run: |
           git clone --depth=1 -b "android@17" \
             https://github.com/Huawei-Dev/android_kernel_huawei_kirin980.git \
             "${RUNNER_TEMP}/kernel"
-          for p in 02_kernel_huawei_kirin980/000*.patch; do
+          for p in 02_kernel_huawei_kirin980/00*.patch; do
             echo "Checking ${p}..."
             git -C "${RUNNER_TEMP}/kernel" apply --check "${GITHUB_WORKSPACE}/${p}"
             git -C "${RUNNER_TEMP}/kernel" apply "${GITHUB_WORKSPACE}/${p}"
