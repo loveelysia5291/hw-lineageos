@@ -153,10 +153,30 @@ if [[ -f "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc" ]]; then
 fi
 
 # Remove Android-9-era read-only `context=u:object_r:*_data_file:s0` mount options on rw ext4 partitions
-# (/splash2, /sec_storage, /mnt/hisee_fs use native ext4 xattrs + restorecon_recursive in Android 17 Enforcing)
+# (/splash2, /sec_storage, /mnt/hisee_fs use native ext4 xattrs + immediate `on fs` restorecon_recursive in Android 17 Enforcing)
 if [[ -f "${MNT_DIR}/etc/fstab.kirin980" ]]; then
     sed -i -E 's/,context=u:object_r:(splash_data_file|teecd_data_file|hisee_data_file):s0//g' "${MNT_DIR}/etc/fstab.kirin980"
     set_xattr "${MNT_DIR}/etc/fstab.kirin980" "u:object_r:vendor_configs_file:s0"
+fi
+
+if [[ -f "${MNT_DIR}/etc/init/hw/init.kirin980.rc" ]]; then
+    python3 - "${MNT_DIR}/etc/init/hw/init.kirin980.rc" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+if "restorecon_recursive /sec_storage" not in txt:
+    txt = re.sub(
+        r"(^[ \t]*mount_all[ \t]+/vendor/etc/fstab\.kirin980[^\n]*\n)",
+        r"\1    restorecon_recursive /splash2\n    restorecon_recursive /sec_storage\n    restorecon_recursive /mnt/hisee_fs\n",
+        txt,
+        count=1,
+        flags=re.M,
+    )
+    open(p, "w", encoding="utf-8", newline="\n").write(txt)
+PY
+    chown 0:0 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
+    chmod 0644 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
+    set_xattr "${MNT_DIR}/etc/init/hw/init.kirin980.rc" "u:object_r:vendor_configs_file:s0"
 fi
 
 echo "==> [3/6] Ensuring /dev/graphics/fb0 0660 system graphics in vendor ueventd.rc"
@@ -194,7 +214,7 @@ if [[ -f "${MNT_DIR}/build.prop" ]]; then
     set_xattr "${MNT_DIR}/build.prop" "u:object_r:vendor_file:s0"
 fi
 
-echo "==> [5/6] Injecting Enforcing CIL rules, file_contexts, and property_contexts into /vendor/etc/selinux"
+echo "==> [5/6] Injecting Enforcing CIL rules, file_contexts, property_contexts, and hwservice_contexts into /vendor/etc/selinux"
 python3 "${SCRIPT_DIR}/patch_vendor_selinux_cil.py" "${MNT_DIR}/etc/selinux"
 chown 0:0 "${MNT_DIR}/etc/selinux/vendor_sepolicy.cil" \
           "${MNT_DIR}/etc/selinux/vendor_file_contexts" \
@@ -205,6 +225,11 @@ chmod 0644 "${MNT_DIR}/etc/selinux/vendor_sepolicy.cil" \
 set_xattr "${MNT_DIR}/etc/selinux/vendor_sepolicy.cil" "u:object_r:vendor_configs_file:s0"
 set_xattr "${MNT_DIR}/etc/selinux/vendor_file_contexts" "u:object_r:file_contexts_file:s0"
 set_xattr "${MNT_DIR}/etc/selinux/vendor_property_contexts" "u:object_r:vendor_configs_file:s0"
+if [[ -f "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts" ]]; then
+    chown 0:0 "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts"
+    chmod 0644 "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts"
+    set_xattr "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts" "u:object_r:vendor_configs_file:s0"
+fi
 
 echo "==> [6/6] Setting SELinux exec domain xattrs on Health HAL, powerct, and gpu_bpf_compat binaries"
 for health_bin in \
