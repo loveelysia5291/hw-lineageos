@@ -1,30 +1,35 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
-Date: Fri, 18 Dec 2026 10:15:00 +0800
+Date: Fri, 18 Dec 2026 10:35:00 +0800
 Subject: [PATCH 6/6] display: kirin980: sync bootloader LCD panel in built-in FDT and fix RT8555/BLPWM brightness
 
-1. Built-in FDT headroom & dynamic BOE DVT2 / INX panel sync
+1. Built-in FDT default path, headroom & dynamic BOE DVT2 / INX panel sync
    (builtin_custom_dtb.S, setup.c):
-   - Reserve 32 KiB FDT slack (.space 32768) in .builtin_custom_dtb so
-     fdt_open_into() and fdt_setprop() never fail with -FDT_ERR_NOSPACE.
-   - Sync the physical LCD panel detected by Huawei's bootloader
-     (e.g. BOE DVT2 "boedvt2-nt35523-10p7-1600p-video" vs INX
-     "inx-nt35523-10p7-1600p-video") from original_fdt into builtin_fdt
-     before early_init_dt_scan(), and convert BR_POWERON_CHARGE to
-     androidboot.mode=charger for powered-off charging.
-2. BOE DVT2 platform_device fallback (lcd_kit_disp.c):
-   Ensure the DT node matching disp_info->compatible is promoted to "ok"
-   and instantiated before platform_driver_register(&lcd_kit_driver).
-3. RT8555 (& LP8556) control_mode clobber fix (rt8555.c, lp8556.c):
-   Probe-test I2C into a local dummy variable instead of &g_bl_info.reg[0]
-   so "rt8555_control_mode" (0xc3, I2C brightness mode) parsed from DTS is
-   never overwritten by the uninitialized power-on PWM register value, and
-   skip I2C writes when !g_init_status on screen-off.
+   - Default CUSTOM_BUILTIN_DTB_PATH to quoted "scm_w09_va.dtb" in Kbuild
+     objtree (avoiding /bin/sh quote stripping in KAFLAGS) and reserve
+     32 KiB FDT slack (.space 32768) so fdt_open_into() never fails with
+     -FDT_ERR_NOSPACE.
+   - Sync the physical LCD panel detected by Huawei's bootloader (matching
+     panel-name or dash/underscore-normalized compatible) from original_fdt
+     into builtin_fdt before early_init_dt_scan(), enforce token boundaries
+     in remove_cmdline_token(), and convert BR_POWERON_CHARGE to
+     androidboot.mode=charger.
+2. BOE DVT2 platform_device fallback (lcd_kit_disp.c).
+3. RT8555 (& LP8556) control_mode clobber fix (rt8555.c, lp8556.c).
 4. hisi_blpwm_set_bl() precision scaling & BLPWM_AND_CABC_MODE fix.
 ---
 diff --git a/arch/arm64/kernel/builtin_custom_dtb.S b/arch/arm64/kernel/builtin_custom_dtb.S
 --- a/arch/arm64/kernel/builtin_custom_dtb.S
 +++ b/arch/arm64/kernel/builtin_custom_dtb.S
+@@ -9,7 +9,7 @@
+  */
+ 
+ #ifndef CUSTOM_BUILTIN_DTB_PATH
+-#error "CUSTOM_BUILTIN_DTB_PATH is not defined"
++#define CUSTOM_BUILTIN_DTB_PATH "scm_w09_va.dtb"
+ #endif
+ 	.section .builtin_custom_dtb, "a"
+ 	.balign 8
 @@ -17,6 +17,8 @@
  	.global __builtin_custom_dtb_start
  __builtin_custom_dtb_start:
@@ -37,7 +42,46 @@ diff --git a/arch/arm64/kernel/builtin_custom_dtb.S b/arch/arm64/kernel/builtin_
 diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
 --- a/arch/arm64/kernel/setup.c
 +++ b/arch/arm64/kernel/setup.c
-@@ -249,6 +249,16 @@
+@@ -206,19 +206,25 @@
+ 
+ static void __init remove_cmdline_token(char *cmdline, const char *token)
+ {
+-	char *p;
+-	size_t len;
+-
+-	p = strstr(cmdline, token);
+-	if (!p)
+-		return;
+-
+-	len = strlen(token);
+-
+-	if (p[len] == ' ')
+-		len++;
+-
+-	memmove(p, p + len, strlen(p + len) + 1);
++	char *p = cmdline;
++	size_t tok_len = strlen(token);
++
++	while ((p = strstr(p, token)) != NULL) {
++		size_t cut_len = tok_len;
++
++		if ((p == cmdline || p[-1] == ' ') &&
++		    (p[tok_len] == '\0' || p[tok_len] == ' ')) {
++			if (p[cut_len] == ' ')
++				cut_len++;
++			else if (p > cmdline && p[-1] == ' ') {
++				p--;
++				cut_len++;
++			}
++			memmove(p, p + cut_len, strlen(p + cut_len) + 1);
++			continue;
++		}
++		p += tok_len;
++	}
+ }
+ 
+ static int __init builtin_dtb_copy_chosen_props(void *dst_fdt, void *src_fdt)
+@@ -249,6 +255,16 @@
  	remove_cmdline_token(bootargs, "androidboot.swtype=factory");
  	remove_cmdline_token(bootargs, "setup_logctl=1");
  	remove_cmdline_token(bootargs, "product_phase=pre_delivery");
@@ -54,7 +98,7 @@ diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
  	ret = fdt_setprop(dst_fdt, dst_chosen, "bootargs",
  			  bootargs, strlen(bootargs) + 1);
  	if (ret)
-@@ -279,6 +289,165 @@
+@@ -279,6 +295,191 @@
  	return 0;
  }
  
@@ -86,6 +130,23 @@ diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
 +	if (len <= 1 || strnlen(val, (size_t)len) >= (size_t)len)
 +		return false;
 +	return !strcmp(val, "ok") || !strcmp(val, "okay");
++}
++
++static bool __init builtin_dtb_compat_eq(const char *a, const char *b)
++{
++	char ca, cb;
++
++	if (!a || !b || !a[0] || !b[0])
++		return false;
++	while (*a && *b) {
++		ca = (*a == '_') ? '-' : *a;
++		cb = (*b == '_') ? '-' : *b;
++		if (ca != cb)
++			return false;
++		a++;
++		b++;
++	}
++	return *a == '\0' && *b == '\0';
 +}
 +
 +/*
@@ -130,15 +191,25 @@ diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
 +				continue;
 +			builtin_dtb_get_str(src_fdt, child,
 +					    "lcd-kit,panel-name",
-+					    src_panel_name,
-+					    sizeof(src_panel_name));
++					    cand_name, sizeof(cand_name));
 +			builtin_dtb_get_str(src_fdt, child, "compatible",
-+					    src_child_compat,
-+					    sizeof(src_child_compat));
++					    cand_compat, sizeof(cand_compat));
++			if (!src_panel_name[0] && cand_name[0])
++				strlcpy(src_panel_name, cand_name,
++					sizeof(src_panel_name));
++			if (!src_child_compat[0] && cand_compat[0])
++				strlcpy(src_child_compat, cand_compat,
++					sizeof(src_child_compat));
 +			if (!src_type[0] ||
-+			    (src_child_compat[0] &&
-+			     !strcmp(src_type, src_child_compat)))
++			    builtin_dtb_compat_eq(src_type, cand_compat)) {
++				if (cand_name[0])
++					strlcpy(src_panel_name, cand_name,
++						sizeof(src_panel_name));
++				if (cand_compat[0])
++					strlcpy(src_child_compat, cand_compat,
++						sizeof(src_child_compat));
 +				break;
++			}
 +		}
 +	}
 +
@@ -168,11 +239,10 @@ diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
 +		if (src_panel_name[0] && cand_name[0] &&
 +		    !strcmp(src_panel_name, cand_name))
 +			is_match = true;
-+		else if (src_type[0] && cand_compat[0] &&
-+			 !strcmp(src_type, cand_compat))
++		else if (builtin_dtb_compat_eq(src_type, cand_compat) ||
++			 builtin_dtb_compat_eq(src_type, node_name))
 +			is_match = true;
-+		else if (src_child_compat[0] && cand_compat[0] &&
-+			 !strcmp(src_child_compat, cand_compat))
++		else if (builtin_dtb_compat_eq(src_child_compat, cand_compat))
 +			is_match = true;
 +
 +		if (is_match && !matched_node[0] && cand_compat[0]) {
@@ -220,7 +290,7 @@ diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
  static void *__init setup_machine_fdt_try_builtin(void *original_fdt)
  {
  	void *builtin_fdt;
-@@ -303,6 +472,7 @@
+@@ -303,6 +504,7 @@
  		ret = builtin_dtb_copy_chosen_props(builtin_fdt, original_fdt);
  		if (ret)
  			pr_warn("Built-in DTB copy /chosen failed: %d\n", ret);

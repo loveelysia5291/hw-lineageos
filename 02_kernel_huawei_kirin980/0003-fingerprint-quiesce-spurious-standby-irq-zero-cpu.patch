@@ -1,13 +1,12 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
-Date: Wed, 16 Dec 2026 15:10:00 +0800
+Date: Fri, 18 Dec 2026 10:30:00 +0800
 Subject: [PATCH 3/6] fingerprint: quiesce spurious standby IRQ storm with zero CPU wakeups
 
 On Schumann (SCM-W09) with a fingerprint enrolled, FPC's TrustZone TA enters
 a ~21 ms false-interrupt loop (ta status is:0x80, finger lost_irq_num++) that
 held a 1000 ms wakeup source continuously and burned CPU/TEE power all night.
 
-Upgrade over simple msleep throttling to true 0% standby CPU overhead:
 1. Drop IRQF_NO_SUSPEND (relying on standard enable_irq_wake()) and filter
    IRQ_GPIO_LOW transient glitches unconditionally before taking ttw_wl.
 2. Always register fb_fp_notify so fb_blanked is tracked even when
@@ -15,7 +14,8 @@ Upgrade over simple msleep throttling to true 0% standby CPU overhead:
 3. When >= 5 IRQs arrive within 300 ms while the display is blanked, mask the
    hardware IRQ line once via atomic irq_storm_masked + disable_irq_nosync()
    and return without sysfs_notify() or ttw_wl (0 GIC interrupts, 0 HAL/TEE
-   calls during standby).
+   calls during standby). While awake, refresh last_irq_jiffies after
+   msleep(500) so sustained false-IRQ loops remain coalesced.
 4. Unmask cleanly with strict depth balance on FB_BLANK_UNBLANK,
    fp_ioc_enable_irq(), and fp_ioc_disable_irq().
 ---
@@ -85,7 +85,7 @@ diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/
  static irqreturn_t fingerprint_irq_handler(int irq, void *handle)
  {
  	struct fp_data *fp = handle;
-@@ -773,13 +794,36 @@
+@@ -773,13 +794,38 @@
  		pr_err("%s: USE_TP_IRQ\n", __func__);
  		return IRQ_HANDLED;
  	}
@@ -116,6 +116,8 @@ diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/
 +		if (fp->irq_storm_cnt == FP_IRQ_STORM_THRESHOLD)
 +			hwlog_warn("%s: spurious IRQ storm while awake, coalescing\n", __func__);
 +		msleep(FP_IRQ_STORM_BACKOFF_AWAKE_MS);
++		/* Refresh timestamp after sleep so sustained awake storms stay coalesced */
++		fp->last_irq_jiffies = jiffies;
 +		if ((fp->irq_storm_cnt & 3) != 0)
 +			return IRQ_HANDLED;
 +	} else if (fp->wakeup_enabled) {
@@ -128,7 +130,7 @@ diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/
  	}
  
  	sysfs_notify(&fp->pf_dev->dev.kobj, NULL,
-@@ -1327,6 +1371,8 @@
+@@ -1327,6 +1373,8 @@
  	fp_ready_flg = true;
  	if (fp->ttw_wl.active)
  		__pm_relax(&fp->ttw_wl);
@@ -137,7 +139,7 @@ diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/
  	if (fp->irq_enabled == true) {
  		hwlog_info("%s fp irq already enable", __func__);
  		return;
-@@ -1343,10 +1389,12 @@
+@@ -1343,10 +1391,12 @@
  		return;
  	}
  	fp_ready_flg = false;
@@ -150,7 +152,7 @@ diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/
  	disable_irq(gpio_to_irq(fp->irq_gpio));
  	fp->irq_enabled = false;
  }
-@@ -2181,11 +2229,14 @@
+@@ -2181,11 +2231,14 @@
  	int ret = FP_RETURN_SUCCESS;
  	int pen_ret = FP_RETURN_SUCCESS;
  
@@ -167,7 +169,7 @@ diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/
  
  	device_init_wakeup(dev, true);
  	wakeup_source_init(&fp->ttw_wl, "fpc_ttw_wl");
-@@ -2205,6 +2256,7 @@
+@@ -2205,6 +2258,7 @@
  		return ret;
  	}
  
@@ -175,7 +177,7 @@ diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/
  	/* Request that the interrupt should be wakeable */
  	enable_irq_wake(gpio_to_irq(fp->irq_gpio));
  	fp->wakeup_enabled = true;
-@@ -2252,9 +2304,15 @@
+@@ -2252,9 +2306,15 @@
  	if (event_data->data && (event == FB_EVENT_BLANK) &&
  		(event_data->info == registered_fb[0])) {
  		blank = event_data->data;
@@ -194,7 +196,7 @@ diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/
  		}
  	}
  
-@@ -2344,17 +2402,16 @@
+@@ -2344,17 +2404,16 @@
  		goto exit;
  
  	ret = fingerprint_device_init(fp, dev);
@@ -220,7 +222,7 @@ diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/
  #endif
  
  exit:
-@@ -2394,10 +2451,8 @@
+@@ -2394,10 +2453,8 @@
  		ts_event_notifier_unregister(&pen_nb);
  
  #if defined(CONFIG_FB)

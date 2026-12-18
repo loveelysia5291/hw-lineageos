@@ -34,6 +34,7 @@ jobs:
           done
           bash -n 06_build_automation/*.sh
           python3 -m py_compile \
+            06_build_automation/git_push_and_build.py \
             06_build_automation/github_cloud_builder.py \
             06_build_automation/kernel_img_tool.py \
             06_build_automation/mega_dl.py \

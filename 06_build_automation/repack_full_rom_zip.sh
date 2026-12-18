@@ -59,7 +59,7 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
 
     NEW_VENDOR_SIZE="$(stat -c%s "${OUT_DIR}/vendor_fixed.img")"
     if [[ -f "${WORK}/rom/dynamic_partitions_op_list" ]]; then
-        sed -i -E "s/^(resize[[:space:]]+vendor[[:space:]]+)[0-9]+/\1${NEW_VENDOR_SIZE}/" \
+        sed -i -E "s/^(resize[[:space:]]+vendor(_[ab])?[[:space:]]+)[0-9]+/\1${NEW_VENDOR_SIZE}/" \
             "${WORK}/rom/dynamic_partitions_op_list"
     fi
 

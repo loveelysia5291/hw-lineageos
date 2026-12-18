@@ -120,7 +120,6 @@ KERNEL_MAKE_ARGS=(
     CLANG_TRIPLE=aarch64-linux-gnu-
     CROSS_COMPILE=aarch64-linux-android-
     HOSTCFLAGS="-fuse-ld=lld -Wno-unused-command-line-argument"
-    KAFLAGS="-DCUSTOM_BUILTIN_DTB_PATH=\"${BUILTIN_DTB}\""
 )
 
 make "${KERNEL_MAKE_ARGS[@]}" merge_kirin980_defconfig

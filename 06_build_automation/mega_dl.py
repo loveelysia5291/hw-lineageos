@@ -63,8 +63,10 @@ def download_mega(url: str, out_path: str) -> None:
     if "at" in info[0]:
         at_dec = AES.new(aes_key, AES.MODE_CBC, b"\x00" * 16).decrypt(b64url_decode(info[0]["at"]))
         if at_dec.startswith(b"MEGA"):
-            at_json = json.loads(at_dec[4:].rstrip(b"\x00").decode("utf-8", errors="replace"))
-            fname = at_json.get("n", fname)
+            end_brace = at_dec.rfind(b"}")
+            if end_brace > 4:
+                at_json = json.loads(at_dec[4 : end_brace + 1].decode("utf-8", errors="replace"))
+                fname = at_json.get("n", fname)
 
     print(f"[mega_dl] Downloading '{fname}' ({total_size / (1024 * 1024):.1f} MiB) -> {out_path}")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)

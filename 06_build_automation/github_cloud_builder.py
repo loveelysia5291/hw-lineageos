@@ -21,7 +21,10 @@ import base64
 import getpass
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -36,6 +39,60 @@ SKIP_EXTS = {".pyc", ".pyo"}
 
 
 def gh_api(method: str, url: str, token: str, payload=None, extra_headers=None, timeout: int = 60):
+    curl_exe = shutil.which("curl.exe") or shutil.which("curl")
+    if curl_exe:
+        hdrs = {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "schumann-lineageos24-cloud-builder",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if extra_headers:
+            hdrs.update(extra_headers)
+        tmp_data_path = None
+        cmd = [curl_exe, "-K", "-", "--max-time", str(timeout)]
+        try:
+            if payload is not None:
+                if hasattr(payload, "name") and os.path.isfile(payload.name):
+                    cmd.extend(["--data-binary", f"@{payload.name}"])
+                else:
+                    raw_bytes = (
+                        payload
+                        if isinstance(payload, (bytes, bytearray))
+                        else json.dumps(payload).encode("utf-8")
+                    )
+                    if not isinstance(payload, (bytes, bytearray)):
+                        hdrs.setdefault("Content-Type", "application/json")
+                    tf = tempfile.NamedTemporaryFile(delete=False)
+                    tf.write(raw_bytes)
+                    tf.close()
+                    tmp_data_path = tf.name
+                    cmd.extend(["--data-binary", f"@{tmp_data_path}"])
+            cfg_lines = [
+                f'url = "{url}"',
+                f'request = "{method}"',
+                "silent",
+                "show-error",
+                'write-out = "\\n__HTTP_CODE__:%{http_code}"',
+            ]
+            for hk, hv in hdrs.items():
+                cfg_lines.append(f'header = "{hk}: {hv}"')
+            res = subprocess.run(
+                cmd,
+                input="\n".join(cfg_lines) + "\n",
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"curl failed ({res.returncode}): {res.stderr.strip()}")
+            body_txt, _, code_str = res.stdout.rpartition("\n__HTTP_CODE__:")
+            code = int(code_str.strip()) if code_str.strip().isdigit() else 0
+            if code >= 400:
+                raise RuntimeError(f"GitHub API {method} {url} failed ({code}): {body_txt.strip()}")
+            return code, (json.loads(body_txt) if body_txt.strip() else {})
+        finally:
+            if tmp_data_path and os.path.exists(tmp_data_path):
+                os.remove(tmp_data_path)
     headers = {
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",

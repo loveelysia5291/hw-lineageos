@@ -60,8 +60,7 @@ on init
 
     # set mtp device_type to Mobile Handset
     setprop sys.usb.mtp.device_type 3
-    setprop sys.usb.configfs 1    
-    setprop persist.sys.usb.config manufacture,adb
+    setprop sys.usb.configfs 1
     setprop sys.usb.controller ff100000.dwc3
 
 on post-fs-data && property:sys.usb.configfs=1
@@ -74,14 +73,12 @@ on charger-config-usb_gadget && property:sys.usb.configfs=1
 
 on property:sys.usb.config=none && property:sys.usb.configfs=1
     write /config/usb_gadget/g1/os_desc/use 0
-
-on property:sys.usb.config=adb && property:sys.usb.configfs=1
-    write /config/usb_gadget/g1/os_desc/use 0
     stop hdbd
     setprop sys.usb.ffs_hdb.ready 0
     write /sys/devices/virtual/android_usb/android0/port_mode 1
 
 on property:sys.usb.config=adb && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/os_desc/use 0
     write /config/usb_gadget/g1/idVendor 0x12d1
     write /config/usb_gadget/g1/idProduct 0x103A
 

@@ -82,20 +82,23 @@ set_xattr() {
 
 echo "==> [1/5] Installing USB MTP/PTP OS Descriptor & balanced VM/charger init scripts"
 mkdir -p "${MNT_DIR}/etc/init/hw"
-cp -f "${REPO_ROOT}/03_device_huawei_schumann/overrides/rootdir/etc/init.usb.kirin980.rc" \
-    "${MNT_DIR}/etc/init/hw/init.usb.kirin980.rc"
-chown 0:0 "${MNT_DIR}/etc/init/hw/init.usb.kirin980.rc"
-chmod 0644 "${MNT_DIR}/etc/init/hw/init.usb.kirin980.rc"
-set_xattr "${MNT_DIR}/etc/init/hw/init.usb.kirin980.rc" "u:object_r:vendor_configs_file:s0"
-
+REPLACED_USB_RC=0
 for existing_usb in "${MNT_DIR}"/etc/init/hw/init*usb*.rc; do
-    if [[ -f "${existing_usb}" && "$(basename "${existing_usb}")" != "init.usb.kirin980.rc" ]]; then
+    if [[ -f "${existing_usb}" ]]; then
         cp -f "${REPO_ROOT}/03_device_huawei_schumann/overrides/rootdir/etc/init.usb.kirin980.rc" "${existing_usb}"
         chown 0:0 "${existing_usb}"
         chmod 0644 "${existing_usb}"
         set_xattr "${existing_usb}" "u:object_r:vendor_configs_file:s0"
+        REPLACED_USB_RC=1
     fi
 done
+if [[ "${REPLACED_USB_RC}" -eq 0 ]]; then
+    cp -f "${REPO_ROOT}/03_device_huawei_schumann/overrides/rootdir/etc/init.usb.kirin980.rc" \
+        "${MNT_DIR}/etc/init/hw/init.usb.kirin980.rc"
+    chown 0:0 "${MNT_DIR}/etc/init/hw/init.usb.kirin980.rc"
+    chmod 0644 "${MNT_DIR}/etc/init/hw/init.usb.kirin980.rc"
+    set_xattr "${MNT_DIR}/etc/init/hw/init.usb.kirin980.rc" "u:object_r:vendor_configs_file:s0"
+fi
 
 cp -f "${REPO_ROOT}/03_device_huawei_schumann/overrides/rootdir/etc/init.schumann.charger_vm.rc" \
     "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc"
@@ -137,6 +140,15 @@ if [[ -f "${VFC}" ]]; then
         line="${line%$'\r'}"
         [[ -z "${line}" || "${line}" =~ ^# ]] && continue
         key="$(awk '{print $1}' <<< "${line}")"
+        ctx="$(awk '{print $2}' <<< "${line}")"
+        se_type="$(cut -d: -f3 <<< "${ctx}")"
+        # Only append file_contexts entries whose SELinux type already exists in
+        # the precompiled vendor CIL/contexts so libselinux selabel_open() never rejects
+        # custom types (e.g. smartpakit_device) when binary policy was not recompiled.
+        if [[ -n "${se_type}" ]] && ! grep -rqw "${se_type}" "${MNT_DIR}/etc/selinux/" 2>/dev/null && [[ "${se_type}" != "hal_health_default_exec" ]]; then
+            echo "[info] Skipping ${key} (${se_type} requires full AOSP CIL sepolicy build)"
+            continue
+        fi
         if ! grep -Fq "${key}" "${VFC}"; then
             printf "%s\n" "${line}" >> "${VFC}"
         fi
