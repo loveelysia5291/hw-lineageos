@@ -130,6 +130,8 @@ jobs:
             export KERNEL_SELINUX_MODE="permissive"
           fi
           ./06_build_automation/build_kernel_uniloader.sh "${{ steps.source.outputs.source_path }}"
+          chmod +x 06_build_automation/build_fingerprint_shim.sh
+          ./06_build_automation/build_fingerprint_shim.sh out/fingerprint.schumann.so
 
       - name: Repack & OTA-sign full flashable ROM .zip
         if: ${{ startsWith(github.event.inputs.build_mode, 'full_rom') }}
@@ -166,6 +168,7 @@ jobs:
           name: schumann-lineageos24-patched-kernel
           path: |
             out/kernel_schumann_*.img
+            out/fingerprint.schumann.so
           if-no-files-found: error
 
       - name: Publish direct-download files to GitHub Releases
@@ -179,6 +182,7 @@ jobs:
           for f in \
             out/kernel_schumann_enforcing.img \
             out/kernel_schumann_permissive.img \
+            out/fingerprint.schumann.so \
             out/lineage-24.0-schumann-ENFORCING-FIXED.zip \
             out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip; do
             [[ -f "${f}" ]] && ASSETS+=("${f}")
@@ -192,4 +196,4 @@ jobs:
           gh release create "${TAG}" "${ASSETS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "LineageOS 24 Schumann (SCM-W09) Signed ${MODE_LABEL} Firmware (#${GITHUB_RUN_NUMBER} - ${BUILD_MODE})" \
-            --notes "Mode: ${BUILD_MODE} (${MODE_LABEL}) | Whole-file PKCS#7 OTA-signed LineageOS 24 ROM + kernel_schumann_${MODE_LABEL,,}.img built from Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT, Hi1103 WoWLAN screen-off keep-alive + ARP offload, stock chargereboot offline charging animation with minui backlight, BOE DVT2 / INX DTO sync, factory 3D GMP color calibration, 3-500 nits 0-10% smooth exponential brightness curve (0.00000000-1.00000000 DisplayDeviceConfig compliant), authentic EMUI 10 C636 HWSCM stock fingerprint + API 28 shipping level (native Google Play certification), kernel f_mtp first-read race fix + Google standard 18d1:4ee7 USB ConfigFS (Charge Only default, reliable MTP/PTP), CAP_CHECKPOINT_RESTORE, and 0%-CPU fingerprint standby guard."
+            --notes "Mode: ${BUILD_MODE} (${MODE_LABEL}) | Whole-file PKCS#7 OTA-signed LineageOS 24 ROM + kernel_schumann_${MODE_LABEL,,}.img built from Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT, Hi1103 WoWLAN screen-off keep-alive + ARP offload, stock chargereboot offline charging animation with minui backlight, BOE DVT2 / INX DTO sync, factory 3D GMP color calibration, 3-500 nits 0-10% smooth exponential brightness curve (0.00000000-1.00000000 DisplayDeviceConfig compliant), authentic EMUI 10 C636 HWSCM stock fingerprint + API 28 shipping level (native Google Play certification), kernel f_mtp first-read race fix + Google standard 18d1:4ee7 USB ConfigFS (Charge Only default, reliable MTP/PTP), CAP_CHECKPOINT_RESTORE, open-source fingerprint.schumann.so HAL filter (eliminates spurious ACQUIRED_TOO_FAST lockscreen prompt), and coalesced fingerprint IRQ storm guard (<5% awake / 0% screen-off CPU)."

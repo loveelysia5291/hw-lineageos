@@ -216,8 +216,20 @@ if [[ -f "${MNT_DIR}/build.prop" ]]; then
     else
         printf "sys.brightness.disable_gamma_conversion=true\n" >> "${MNT_DIR}/build.prop"
     fi
+    if grep -q "^ro\.hardware\.fingerprint=" "${MNT_DIR}/build.prop"; then
+        sed -i 's/^ro\.hardware\.fingerprint=.*/ro.hardware.fingerprint=schumann/' "${MNT_DIR}/build.prop"
+    else
+        printf "ro.hardware.fingerprint=schumann\n" >> "${MNT_DIR}/build.prop"
+    fi
     set_xattr "${MNT_DIR}/build.prop" "u:object_r:vendor_file:s0"
 fi
+
+echo "==> [4b/6] Building & installing open-source Schumann Fingerprint HAL filter (fingerprint.schumann.so)"
+mkdir -p "${MNT_DIR}/lib64/hw"
+bash "${SCRIPT_DIR}/build_fingerprint_shim.sh" "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
+chown 0:0 "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
+chmod 0644 "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
+set_xattr "${MNT_DIR}/lib64/hw/fingerprint.schumann.so" "u:object_r:vendor_file:s0"
 python3 "${SCRIPT_DIR}/patch_build_props.py" "${MNT_DIR}" "u:object_r:vendor_file:s0"
 
 if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
