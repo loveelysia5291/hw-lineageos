@@ -96,16 +96,43 @@ def build_enforcing_cil(vers: str, existing_cil: str) -> str:
         "(typeattributeset hal_drm_server (hal_drm_widevine))",
         "",
         ";; Register HAL client domain memberships (exact expansion of AOSP hal_client_domain macro)",
-        f"(typeattributeset halclientdomain (system_app{v} system_server{v} hal_camera_default hal_fingerprint_default hal_drm_widevine hal_keymaster_default hal_gatekeeper_default hal_sensors_default mediacodec))",
+        f"(typeattributeset halclientdomain (system_app{v} system_server{v} hal_camera_default hal_fingerprint_default hal_drm_widevine hal_face_default hal_keymaster_default hal_gatekeeper_default hal_sensors_default mediacodec))",
         f"(typeattributeset hal_audio_client (system_app{v}))",
         "(typeattributeset hal_power_client (hal_fingerprint_default))",
         "(typeattributeset hal_graphics_composer_client (hal_camera_default))",
         f"(typeattributeset hal_hiaiserver_client (system_server{v} hal_camera_default mediacodec))",
         f"(typeattributeset hal_jpegdec_client (system_server{v} hal_camera_default mediacodec))",
         f"(typeattributeset hal_vdecoder_client (system_server{v} hal_camera_default mediacodec))",
-        f"(typeattributeset hal_libteec_client (system_server{v} hal_camera_default hal_fingerprint_default hal_drm_widevine hal_keymaster_default hal_gatekeeper_default))",
+        f"(typeattributeset hal_libteec_client (system_server{v} hal_camera_default hal_fingerprint_default hal_drm_widevine hal_face_default hal_keymaster_default hal_gatekeeper_default))",
         f"(typeattributeset hal_motion_client (system_server{v} hal_sensors_default))",
         f"(typeattributeset hal_touchscreen_client (system_server{v} hal_fingerprint_default))",
+        "",
+        ";; Missing bidirectional HwBinder IPC rules on upstream Huawei stub HAL attributes",
+        ";; (Required by Keymaster -> hal_libteec_default during FBE /data installkey before bootanimation!)",
+        "(allow hal_libteec_client hal_libteec_server (binder (call transfer)))",
+        "(allow hal_libteec_server hal_libteec_client (binder (call transfer)))",
+        "(allow hal_libteec_client hal_libteec_server (fd (use)))",
+        "(allow hal_libteec_server hal_libteec_client (fd (use)))",
+        "(allow hal_hiaiserver_client hal_hiaiserver_server (binder (call transfer)))",
+        "(allow hal_hiaiserver_server hal_hiaiserver_client (binder (call transfer)))",
+        "(allow hal_hiaiserver_client hal_hiaiserver_server (fd (use)))",
+        "(allow hal_hiaiserver_server hal_hiaiserver_client (fd (use)))",
+        "(allow hal_jpegdec_client hal_jpegdec_server (binder (call transfer)))",
+        "(allow hal_jpegdec_server hal_jpegdec_client (binder (call transfer)))",
+        "(allow hal_jpegdec_client hal_jpegdec_server (fd (use)))",
+        "(allow hal_jpegdec_server hal_jpegdec_client (fd (use)))",
+        "(allow hal_vdecoder_client hal_vdecoder_server (binder (call transfer)))",
+        "(allow hal_vdecoder_server hal_vdecoder_client (binder (call transfer)))",
+        "(allow hal_vdecoder_client hal_vdecoder_server (fd (use)))",
+        "(allow hal_vdecoder_server hal_vdecoder_client (fd (use)))",
+        "(allow hal_motion_client hal_motion_server (binder (call transfer)))",
+        "(allow hal_motion_server hal_motion_client (binder (call transfer)))",
+        "(allow hal_motion_client hal_motion_server (fd (use)))",
+        "(allow hal_motion_server hal_motion_client (fd (use)))",
+        "(allow hal_touchscreen_client hal_touchscreen_server (binder (call transfer)))",
+        "(allow hal_touchscreen_server hal_touchscreen_client (binder (call transfer)))",
+        "(allow hal_touchscreen_client hal_touchscreen_server (fd (use)))",
+        "(allow hal_touchscreen_server hal_touchscreen_client (fd (use)))",
         "",
         ";; ============================================================================",
         ";; 2. Domain Transitions for vendor_powerct & vendor_gpu_bpf_compat",
@@ -172,9 +199,19 @@ def build_enforcing_cil(vers: str, existing_cil: str) -> str:
         f"(allow oeminfo_nvm sysfs{v} (dir {R_DIR}))",
         f"(allow oeminfo_nvm sysfs{v} (file {R_FILE}))",
         f"(allow oeminfo_nvm sysfs{v} (lnk_file {R_LNK}))",
+        f"(allow oeminfo_nvm sysfs_block{v} (dir {R_DIR}))",
+        f"(allow oeminfo_nvm sysfs_block{v} (file {R_FILE}))",
+        f"(allow oeminfo_nvm sysfs_block{v} (lnk_file (read getattr)))",
+        f"(allow oeminfo_nvm sysfs_devices_block{v} (dir {R_DIR}))",
+        f"(allow oeminfo_nvm sysfs_devices_block{v} (file {R_FILE}))",
+        f"(allow oeminfo_nvm sysfs_devices_block{v} (lnk_file (read getattr)))",
         f"(allow oeminfo_nvm sysfs_devices_system_cpu{v} (file {R_FILE}))",
         f"(allow oeminfo_nvm proc_cmdline{v} (file {R_FILE}))",
         f"(allow oeminfo_nvm proc{v} (file {R_FILE}))",
+        f"(allow oeminfo_nvm proc{v} (lnk_file (read getattr)))",
+        f"(allow oeminfo_nvm teecd_device (chr_file {RW_FILE}))",
+        f"(allow oeminfo_nvm tee{v} (fd (use)))",
+        f"(allow oeminfo_nvm tee{v} (unix_stream_socket (connectto)))",
         f"(allow oeminfo_nvm hwlog_device (chr_file {RW_FILE}))",
         f"(allow oeminfo_nvm pmsg_device{v} (chr_file {W_FILE}))",
         f"(allow oeminfo_nvm self (unix_stream_socket {STREAM_SOCK_PERMS}))",
@@ -229,6 +266,31 @@ def build_enforcing_cil(vers: str, existing_cil: str) -> str:
             f"(allow {tee_client} oeminfo_nvm_socket (sock_file {W_FILE}))",
             f"(allow {tee_client} oeminfo_nvm (unix_stream_socket (connectto)))",
         ]
+
+    # Huawei GP TEE (teecd, libteec-2-0) & oeminfo_nvm_server authenticate callers via /proc/<pid>/{cmdline,exe}
+    for auth_srv in [f"tee{v}", "hal_libteec_default", "oeminfo_nvm"]:
+        for auth_cli in [
+            f"tee{v}",
+            "hal_libteec_default",
+            "oeminfo_nvm",
+            "hal_keymaster_default",
+            "hal_gatekeeper_default",
+            "hal_fingerprint_default",
+            "hal_drm_widevine",
+            "hal_face_default",
+            "hal_camera_default",
+            "hal_audio_default",
+            "hal_sensors_default",
+            "hal_motion_default",
+            "hal_bsoh_default",
+            "vendor_powerct",
+            f"system_server{v}",
+        ]:
+            lines += [
+                f"(allow {auth_srv} {auth_cli} (dir (ioctl read getattr lock open search)))",
+                f"(allow {auth_srv} {auth_cli} (file (ioctl read getattr lock open)))",
+                f"(allow {auth_srv} {auth_cli} (lnk_file (read getattr)))",
+            ]
 
     lines += [
         f"(allow hal_gatekeeper_default gatekeeper_vendor_data_file (dir {CREATE_DIR}))",
@@ -457,8 +519,10 @@ def build_enforcing_cil(vers: str, existing_cil: str) -> str:
         f"(allow hal_camera_default sysfs_dt_firmware_android{v} (lnk_file {R_LNK}))",
         "(allow hal_camera_default hal_graphics_allocator_default (fd (use)))",
         "(allow hal_camera_default hal_graphics_composer_default (fd (use)))",
+        "(allow hal_graphics_composer_default hal_camera_default (fd (use)))",
         f"(allow hal_camera_default hal_graphics_composer_hwservice{v} (hwservice_manager (find)))",
         "(allow hal_camera_default hal_graphics_composer_default (binder (call transfer)))",
+        "(allow hal_graphics_composer_default hal_camera_default (binder (call transfer)))",
     ]
 
     for mhal in ["hal_hiaiserver_default", "hal_jpegdec_default", "hal_vdecoder_default", "hal_motion_default", "hal_touchscreen_default"]:
@@ -697,17 +761,25 @@ def build_enforcing_cil(vers: str, existing_cil: str) -> str:
         f"(allow hal_thermal_default sysfs_pg (file {R_FILE}))",
         "",
         ";; ============================================================================",
-        ";; 10. MicroSD Card (sd_device) & Core Framework / Init Permissions",
+        ";; 10. MicroSD Card (sd_device), Factory Partition Fsck/Restorecon & Init Permissions",
         ";; ============================================================================",
         f"(allow vold{v} sd_device (blk_file (ioctl read write getattr setattr lock append map open watch watch_reads)))",
         f"(allow fsck_untrusted{v} sd_device (blk_file {RW_FILE}))",
         f"(allow blkid_untrusted{v} sd_device (blk_file {R_FILE}))",
+        f"(allow fsck{v} teecd_blkdev (blk_file {RW_FILE}))",
+        f"(allow fsck{v} splash_block_device (blk_file {RW_FILE}))",
         "",
         f"(allow init{v} sysfs_power (dir {R_DIR}))",
         f"(allow init{v} sysfs_power (file (ioctl read write getattr setattr lock append map open watch watch_reads)))",
         f"(allow init{v} sysfs_power (lnk_file {R_LNK}))",
         f"(allow init{v} sysfs_hi110x (dir {R_DIR}))",
         f"(allow init{v} sysfs_hi110x (file (ioctl read write getattr setattr lock append map open watch watch_reads)))",
+        f"(allow vendor_init{v} unlabeled{v} (dir (ioctl read getattr lock open watch watch_reads search relabelfrom)))",
+        f"(allow vendor_init{v} unlabeled{v} (file (ioctl read getattr lock open watch watch_reads relabelfrom)))",
+        f"(allow vendor_init{v} unlabeled{v} (lnk_file (read getattr relabelfrom)))",
+        f"(allow vendor_init{v} proc{v} (file (write lock append map open)))",
+        f"(allow vendor_init{v} proc_watermark_scale_factor{v} (file (write lock append map open)))",
+        f"(allow vendor_init{v} proc_extra_free_kbytes{v} (file (write lock append map open)))",
         f"(allow vendor_init{v} eas_dev (file {RW_FILE}))",
         f"(allow vendor_init{v} vendor_hisi_prop (property_service (set)))",
         f"(allow vendor_init{v} vendor_hisi_prop (file {R_PROP}))",
@@ -794,7 +866,7 @@ def transform_vendor_cil(cil_text: str, vers: str) -> str:
     # Note: secilc requires genfscon statements or allows anywhere at top-level,
     # but keeping genfscon sorted/grouped or at end is completely valid in CIL.
     block = build_enforcing_cil(vers, "\n".join(cleaned_lines))
-    return "\n".join(cleaned_lines) + "\n\n" + block
+    return "\n".join(cleaned_lines).rstrip() + "\n\n" + block
 
 
 VENDOR_FILE_CONTEXTS_ADDITIONS = [
@@ -869,6 +941,12 @@ VENDOR_PROPERTY_CONTEXTS_ADDITIONS = [
     ("persist.vendor.wifi.keep_on_in_sleep", "u:object_r:vendor_hisi_prop:s0"),
 ]
 
+VENDOR_HWSERVICE_CONTEXTS_ADDITIONS = [
+    ("vendor.huawei.hardware.dolby.dms::IDms", "u:object_r:hal_audio_hwservice:s0"),
+    ("vendor.huawei.hardware.fusd::IFusdLbs", "u:object_r:hal_gnss_hwservice:s0"),
+    ("vendor.huawei.hardware.sensors::ISensors", "u:object_r:hal_sensors_hwservice:s0"),
+]
+
 
 def update_contexts_file(path: str, additions: list):
     if not os.path.isfile(path):
@@ -898,6 +976,7 @@ def patch_selinux_dir(selinux_dir: str):
     cil_file = os.path.join(selinux_dir, "vendor_sepolicy.cil")
     vfc_file = os.path.join(selinux_dir, "vendor_file_contexts")
     vpc_file = os.path.join(selinux_dir, "vendor_property_contexts")
+    vhw_file = os.path.join(selinux_dir, "vendor_hwservice_contexts")
 
     if not os.path.isfile(vers_file) or not os.path.isfile(cil_file):
         raise FileNotFoundError(f"Missing plat_sepolicy_vers.txt or vendor_sepolicy.cil in {selinux_dir}")
@@ -910,6 +989,7 @@ def patch_selinux_dir(selinux_dir: str):
 
     update_contexts_file(vfc_file, VENDOR_FILE_CONTEXTS_ADDITIONS)
     update_contexts_file(vpc_file, VENDOR_PROPERTY_CONTEXTS_ADDITIONS)
+    update_contexts_file(vhw_file, VENDOR_HWSERVICE_CONTEXTS_ADDITIONS)
     print(f"[selinux-cil] Patched {cil_file} (plat_sepolicy_vers={vers}, {len(patched_cil)} bytes)")
 
 

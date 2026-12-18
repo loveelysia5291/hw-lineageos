@@ -345,10 +345,19 @@ def main():
         print(f"[secilc] Compiling & neverallow-verifying {len(cil_inputs)} split CIL files -> {out_policy}")
         subprocess.run(cmd, check=True)
 
-        raw_hdr = open(out_policy, "rb").read(16)
-        magic = struct.unpack_from("<I", raw_hdr, 0)[0]
+        pol_buf = bytearray(open(out_policy, "rb").read())
+        magic, slen = struct.unpack_from("<II", pol_buf, 0)
         if magic != SELINUX_MAGIC:
             raise RuntimeError(f"secilc output has invalid magic 0x{magic:x}")
+        # Upstream SELinuxProject/selinux libsepol omits Android's two kernel netlink flags
+        # (POLICYDB_CONFIG_ANDROID_NETLINK_ROUTE | POLICYDB_CONFIG_ANDROID_NETLINK_GETNEIGH = 0xC0000000);
+        # preserve 0xC0000001 at header config offset (8 + slen + 4) to match AOSP secilc & Linux 4.14 policydb.c.
+        cfg_off = 8 + slen + 4
+        cfg_val = struct.unpack_from("<I", pol_buf, cfg_off)[0]
+        if (cfg_val & 0xC0000000) != 0xC0000000:
+            struct.pack_into("<I", pol_buf, cfg_off, cfg_val | 0xC0000000)
+            with open(out_policy, "wb") as pf:
+                pf.write(pol_buf)
 
         # Sync .sha256 stamps so first_stage_init uses our freshly compiled precompiled_sepolicy
         for sha_src, sha_dst_name in [
