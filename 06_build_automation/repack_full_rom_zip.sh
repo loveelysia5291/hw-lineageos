@@ -100,6 +100,72 @@ patch_ext4_sdat_partition() {
         mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
     }
 
+    if [[ "${part}" == "system_ext" && "${KERNEL_SELINUX_MODE}" == "enforcing" ]]; then
+        FREE_SYSEXT_KB="$(df -Pk "${MNT_PART}" | awk 'NR==2 {print $4}')"
+        if [[ "${FREE_SYSEXT_KB:-0}" -lt 1024 ]]; then
+            umount "${MNT_PART}"
+            truncate -s +4M "${WORK}/${part}_fixed.img"
+            e2fsck -yf "${WORK}/${part}_fixed.img" || true
+            resize2fs "${WORK}/${part}_fixed.img"
+            mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
+        fi
+
+        echo "==> Installing freestanding /system_ext/bin/gpu_bpf_compat (bpfloader domain)"
+        mkdir -p "${MNT_PART}/bin" "${MNT_PART}/etc/init"
+        bash "${SCRIPT_DIR}/build_gpu_bpf_compat.sh" "${MNT_PART}/bin/gpu_bpf_compat"
+        chown 0:2000 "${MNT_PART}/bin/gpu_bpf_compat"
+        chmod 0755 "${MNT_PART}/bin/gpu_bpf_compat"
+        set_xattr "${MNT_PART}/bin/gpu_bpf_compat" "u:object_r:bpfloader_exec:s0"
+
+        cat > "${MNT_PART}/etc/init/gpu_bpf_compat.rc" <<'RC'
+on property:bpf.progs_loaded=1
+    exec -- /system_ext/bin/gpu_bpf_compat
+RC
+        chown 0:0 "${MNT_PART}/etc/init/gpu_bpf_compat.rc"
+        chmod 0644 "${MNT_PART}/etc/init/gpu_bpf_compat.rc"
+        set_xattr "${MNT_PART}/etc/init/gpu_bpf_compat.rc" "u:object_r:system_file:s0"
+
+        SEXT_FC="${MNT_PART}/etc/selinux/system_ext_file_contexts"
+        if [[ -f "${SEXT_FC}" ]] && ! grep -q "gpu_bpf_compat" "${SEXT_FC}"; then
+            printf "\n/(system_ext|system/system_ext)/bin/gpu_bpf_compat  u:object_r:bpfloader_exec:s0\n" >> "${SEXT_FC}"
+            chown 0:0 "${SEXT_FC}"
+            chmod 0644 "${SEXT_FC}"
+            set_xattr "${SEXT_FC}" "u:object_r:file_contexts_file:s0"
+        fi
+
+        if [[ -s "${WORK}/vendor_relocated.prop" && -f "${MNT_PART}/etc/build.prop" ]]; then
+            python3 - "${MNT_PART}/etc/build.prop" "${WORK}/vendor_relocated.prop" <<'PY'
+import sys
+dst_path, src_path = sys.argv[1], sys.argv[2]
+dst_lines = [l.rstrip("\r\n") for l in open(dst_path, "r", encoding="utf-8", errors="surrogateescape")]
+reloc = {}
+for l in open(src_path, "r", encoding="utf-8"):
+    s = l.rstrip("\r\n")
+    if "=" in s and not s.lstrip().startswith("#"):
+        k, v = s.split("=", 1)
+        reloc[k] = v
+out = []
+seen = set()
+for s in dst_lines:
+    if "=" in s and not s.lstrip().startswith("#"):
+        k = s.split("=", 1)[0]
+        if k in reloc:
+            out.append(f"{k}={reloc[k]}")
+            seen.add(k)
+            continue
+    out.append(s)
+for k, v in reloc.items():
+    if k not in seen:
+        out.append(f"{k}={v}")
+with open(dst_path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as fp:
+    fp.write("\n".join(out) + "\n")
+PY
+            chown 0:0 "${MNT_PART}/etc/build.prop"
+            chmod 0644 "${MNT_PART}/etc/build.prop"
+            set_xattr "${MNT_PART}/etc/build.prop" "u:object_r:system_file:s0"
+        fi
+    fi
+
     if [[ "${part}" == "odm" && "${KERNEL_SELINUX_MODE}" == "enforcing" ]]; then
         FREE_ODM_KB="$(df -Pk "${MNT_PART}" | awk 'NR==2 {print $4}')"
         if [[ "${FREE_ODM_KB:-0}" -lt 2048 ]]; then
@@ -188,14 +254,15 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
         "${WORK}/vendor_raw.img"
     rm -f "${WORK}/vendor.new.dat"
 
+    RELOCATE_GPU_BPF_COMPAT=1 VENDOR_RELOCATED_PROPS_OUT="${WORK}/vendor_relocated.prop" \
     bash "${SCRIPT_DIR}/patch_vendor_image.sh" \
         "${WORK}/vendor_raw.img" \
         "${WORK}/vendor_fixed.img"
     rm -f "${WORK}/vendor_raw.img"
 
-    echo "==> [4/6] Normalizing authentic HWSCM stock fingerprint across odm, system_ext, product & system"
-    patch_ext4_sdat_partition "odm" "u:object_r:vendor_file:s0"
+    echo "==> [4/6] Normalizing stock HWSCM props & split SELinux across system_ext, odm, product & system"
     patch_ext4_sdat_partition "system_ext" "u:object_r:system_file:s0"
+    patch_ext4_sdat_partition "odm" "u:object_r:vendor_file:s0"
     patch_ext4_sdat_partition "product" "u:object_r:system_file:s0"
     patch_ext4_sdat_partition "system" "u:object_r:system_file:s0"
 

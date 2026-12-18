@@ -174,7 +174,9 @@ if "restorecon_recursive /sec_storage" not in txt:
         count=1,
         flags=re.M,
     )
-    open(p, "w", encoding="utf-8", newline="\n").write(txt)
+# `init.svc.console` is `init_service_status_prop` (forbidden for `vendor_init` in Enforcing)
+txt = re.sub(r"^[ \t]*setprop[ \t]+init\.svc\.console[ \t]+stopped[ \t]*\n?", "", txt, flags=re.M)
+open(p, "w", encoding="utf-8", newline="\n").write(txt)
 PY
         chown 0:0 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
         chmod 0644 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
@@ -211,10 +213,48 @@ if [[ -f "${MNT_DIR}/build.prop" ]]; then
     else
         printf "\nro.surface_flinger.running_without_sync_framework=false\n" >> "${MNT_DIR}/build.prop"
     fi
-    if grep -q "^sys\.brightness\.disable_gamma_conversion=" "${MNT_DIR}/build.prop"; then
-        sed -i 's/^sys\.brightness\.disable_gamma_conversion=.*/sys.brightness.disable_gamma_conversion=true/' "${MNT_DIR}/build.prop"
+    if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
+        # Core-domain properties cannot be set by vendor_init under Treble SELinux Enforcing;
+        # strip them from /vendor/build.prop and hand them off to /system_ext/etc/build.prop.
+        python3 - "${MNT_DIR}/build.prop" "${VENDOR_RELOCATED_PROPS_OUT:-}" <<'PY'
+import sys
+
+build_prop_path = sys.argv[1]
+reloc_out_path = sys.argv[2]
+core_only_keys = {
+    "ro.config.hiaiversion",
+    "persist.sys.bt.esco_transport_unit_size",
+    "sys.brightness.disable_gamma_conversion",
+    "persist.vendor.recovery_update",
+    "ro.fastbootd.available",
+    "ro.hwui.render_ahead",
+    "ro.recovery.ui.blank_unblank_on_init",
+    "ro.netflix.bsp_rev",
+}
+relocated = {"sys.brightness.disable_gamma_conversion": "true"}
+kept = []
+for raw_line in open(build_prop_path, "r", encoding="utf-8", errors="surrogateescape"):
+    s = raw_line.rstrip("\r\n")
+    if "=" in s and not s.lstrip().startswith("#"):
+        k, v = s.split("=", 1)
+        if k in core_only_keys:
+            if k != "sys.brightness.disable_gamma_conversion":
+                relocated[k] = v
+            continue
+    kept.append(s)
+with open(build_prop_path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as fp:
+    fp.write("\n".join(kept) + "\n")
+if reloc_out_path:
+    with open(reloc_out_path, "w", encoding="utf-8", newline="\n") as fp:
+        for k, v in relocated.items():
+            fp.write(f"{k}={v}\n")
+PY
     else
-        printf "sys.brightness.disable_gamma_conversion=true\n" >> "${MNT_DIR}/build.prop"
+        if grep -q "^sys\.brightness\.disable_gamma_conversion=" "${MNT_DIR}/build.prop"; then
+            sed -i 's/^sys\.brightness\.disable_gamma_conversion=.*/sys.brightness.disable_gamma_conversion=true/' "${MNT_DIR}/build.prop"
+        else
+            printf "sys.brightness.disable_gamma_conversion=true\n" >> "${MNT_DIR}/build.prop"
+        fi
     fi
     if grep -q "^ro\.hardware\.fingerprint=" "${MNT_DIR}/build.prop"; then
         sed -i 's/^ro\.hardware\.fingerprint=.*/ro.hardware.fingerprint=schumann/' "${MNT_DIR}/build.prop"
@@ -244,11 +284,15 @@ if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
     set_xattr "${MNT_DIR}/etc/selinux/vendor_sepolicy.cil" "u:object_r:vendor_configs_file:s0"
     set_xattr "${MNT_DIR}/etc/selinux/vendor_file_contexts" "u:object_r:file_contexts_file:s0"
     set_xattr "${MNT_DIR}/etc/selinux/vendor_property_contexts" "u:object_r:vendor_configs_file:s0"
-    if [[ -f "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts" ]]; then
-        chown 0:0 "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts"
-        chmod 0644 "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts"
-        set_xattr "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts" "u:object_r:vendor_configs_file:s0"
-    fi
+    for ctx_f in \
+        "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts" \
+        "${MNT_DIR}/etc/selinux/vndservice_contexts"; do
+        if [[ -f "${ctx_f}" ]]; then
+            chown 0:0 "${ctx_f}"
+            chmod 0644 "${ctx_f}"
+            set_xattr "${ctx_f}" "u:object_r:vendor_configs_file:s0"
+        fi
+    done
 else
     echo "==> [5/6] Permissive mode: keeping stock /vendor/etc/selinux policy intact"
 fi
@@ -269,9 +313,9 @@ if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
         echo "  labeled powerct -> vendor_powerct_exec"
     fi
 
-    if [[ -f "${MNT_DIR}/bin/gpu_bpf_compat" ]]; then
-        set_xattr "${MNT_DIR}/bin/gpu_bpf_compat" "u:object_r:vendor_gpu_bpf_compat_exec:s0"
-        echo "  labeled gpu_bpf_compat -> vendor_gpu_bpf_compat_exec"
+    if [[ "${RELOCATE_GPU_BPF_COMPAT:-0}" == "1" ]]; then
+        rm -f "${MNT_DIR}/etc/init/gpu_bpf_compat.rc" "${MNT_DIR}/bin/gpu_bpf_compat"
+        echo "  removed legacy vendor gpu_bpf_compat (relocated to /system_ext under bpfloader)"
     fi
 fi
 

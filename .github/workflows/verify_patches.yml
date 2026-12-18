@@ -26,7 +26,7 @@ jobs:
 
       - name: Validate shell scripts, Python tools, modern secilc 3.8+ build & LF line endings
         run: |
-          for f in 06_build_automation/*.sh 06_build_automation/*.py 06_build_automation/keys/*.pem 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 03_device_huawei_schumann/overrides/displayconfig/*.xml 03_device_huawei_schumann/fingerprint/*.c 04_sepolicy/vendor/file_contexts; do
+          for f in 06_build_automation/*.sh 06_build_automation/*.py 06_build_automation/keys/*.pem 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 03_device_huawei_schumann/overrides/displayconfig/*.xml 03_device_huawei_schumann/fingerprint/*.c 03_device_huawei_schumann/gpu_bpf_compat/*.c 04_sepolicy/vendor/file_contexts; do
             if grep -q $'\r' "${f}"; then
               echo "::error::CRLF detected in ${f}"
               exit 1
@@ -36,6 +36,8 @@ jobs:
           bash 06_build_automation/build_fingerprint_shim.sh "${RUNNER_TEMP}/fingerprint.schumann.so"
           aarch64-linux-gnu-readelf -d -s "${RUNNER_TEMP}/fingerprint.schumann.so" | grep -q "fingerprint.schumann.so"
           aarch64-linux-gnu-readelf -s "${RUNNER_TEMP}/fingerprint.schumann.so" | grep -q " HMI$"
+          bash 06_build_automation/build_gpu_bpf_compat.sh "${RUNNER_TEMP}/gpu_bpf_compat"
+          aarch64-linux-gnu-readelf -h "${RUNNER_TEMP}/gpu_bpf_compat" | grep -q "AArch64"
           python3 -m py_compile \
             06_build_automation/compile_split_sepolicy.py \
             06_build_automation/git_push_and_build.py \
