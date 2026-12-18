@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
-Date: Wed, 16 Dec 2026 15:20:00 +0800
+Date: Fri, 18 Dec 2026 10:10:00 +0800
 Subject: [PATCH 5/6] video: fbdev: hisi: default var->activate to FB_ACTIVATE_NOW
 
 hisi_fb_register() initialized info->var.activate = FB_ACTIVATE_VBL.
@@ -14,7 +14,7 @@ the tablet stayed frozen on the Huawei bootloader splash screen.
 diff --git a/drivers/video/fbdev/hisi/dss/hisi_fb.c b/drivers/video/fbdev/hisi/dss/hisi_fb.c
 --- a/drivers/video/fbdev/hisi/dss/hisi_fb.c
 +++ b/drivers/video/fbdev/hisi/dss/hisi_fb.c
-@@ -1715,7 +1715,10 @@
+@@ -1716,7 +1716,10 @@
  	var->yoffset = 0;
  	var->grayscale = 0;
  	var->nonstd = 0;

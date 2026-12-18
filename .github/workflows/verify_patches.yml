@@ -19,9 +19,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Install device-tree-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler
+
       - name: Validate shell scripts, Python tools & LF line endings
         run: |
-          for f in 06_build_automation/*.sh 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 04_sepolicy/vendor/file_contexts; do
+          for f in 06_build_automation/*.sh 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 04_sepolicy/vendor/file_contexts; do
             if grep -q $'\r' "${f}"; then
               echo "::error::CRLF detected in ${f}"
               exit 1
@@ -31,26 +36,20 @@ jobs:
           python3 -m py_compile \
             06_build_automation/github_cloud_builder.py \
             06_build_automation/kernel_img_tool.py \
+            06_build_automation/mega_dl.py \
             06_build_automation/sdat_tool.py
 
-      - name: Verify Kirin 980 kernel patches apply cleanly
+      - name: Verify Huawei-Dev/android_kernel_huawei_kirin980 (android@17) patches & SCM_W09 DTB
         run: |
           git clone --depth=1 -b "android@17" \
-            https://github.com/Huawei-Dev/android_kernel_huawei_everest.git \
+            https://github.com/Huawei-Dev/android_kernel_huawei_kirin980.git \
             "${RUNNER_TEMP}/kernel"
-          for p in 02_kernel_huawei_everest/000*.patch; do
+          for p in 02_kernel_huawei_kirin980/000*.patch; do
             echo "Checking ${p}..."
             git -C "${RUNNER_TEMP}/kernel" apply --check "${GITHUB_WORKSPACE}/${p}"
             git -C "${RUNNER_TEMP}/kernel" apply "${GITHUB_WORKSPACE}/${p}"
           done
-
-      - name: Verify uniLoader patches apply cleanly
-        run: |
-          git clone --depth=1 -b "k980" \
-            https://github.com/Huawei-Dev/bootable_uniloader.git \
-            "${RUNNER_TEMP}/uniloader"
-          for p in 05_bootable_uniloader/000*.patch; do
-            echo "Checking ${p}..."
-            git -C "${RUNNER_TEMP}/uniloader" apply --check "${GITHUB_WORKSPACE}/${p}"
-            git -C "${RUNNER_TEMP}/uniloader" apply "${GITHUB_WORKSPACE}/${p}"
-          done
+          dtc -q -I dts -O dtb -p 16384 \
+            -o "${RUNNER_TEMP}/scm_w09_va.dtb" \
+            "${RUNNER_TEMP}/kernel/arch/arm64/boot/dts/hisilicon/scm_w09_va.dts"
+          ls -lh "${RUNNER_TEMP}/scm_w09_va.dtb"

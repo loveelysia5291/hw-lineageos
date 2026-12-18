@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """
-Zero-dependency Windows/Linux GitHub Cloud Firmware Builder for d:/hw-lineageos.
+Zero-dependency Windows/Linux GitHub Cloud Firmware Builder for Schumann (SCM-W09).
 Uses only Python 3 stdlib (no git.exe or gh.exe required on Windows!).
 
 What it does automatically:
   1. Initializes the target GitHub repository if empty, then uploads all project
-     files (including .github/workflows/build_schumann_kernel.yml and executable
-     100755 modes on .sh scripts) in a single atomic commit.
-  2. Accepts EITHER:
-       - A local path to lineage-24.0-20261206-RELEASE-schumann.zip (or kernel.img),
-         uploading it to a 'base-rom' Release in your repository; OR
-       - A download URL (Google Drive / SourceForge / direct link).
-  3. Triggers the GitHub Actions workflow 'build_schumann_kernel.yml' and prints
-     the live Actions progress URL and Releases download URL.
+     files (removing obsolete directories automatically via atomic tree replacement,
+     and preserving executable 100755 modes on .sh scripts) in a single commit.
+  2. Accepts:
+       - BLANK (press Enter) to reuse existing SCHUMANN_ROM_OR_KERNEL_URL secret
+         or existing GitHub Release attachment in your repository;
+       - A local path to lineage-24.0-20261206-RELEASE-schumann.zip (or boot.img /
+         kernel.img), uploading it to Release 'v0-base-rom'; OR
+       - A download URL (Mega.nz / Google Drive / SourceForge / direct link).
+  3. Triggers the GitHub Actions workflow 'build_schumann_kernel.yml' (supporting
+     fast boot.img-only mode or full ROM .zip repack) and prints live URLs.
 """
 
 import base64
@@ -27,6 +29,7 @@ import urllib.request
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
+DEFAULT_REPO = "loveelysia5291/hw-lineageos"
 
 SKIP_DIRS = {".git", "__pycache__", "build_work", "out"}
 SKIP_EXTS = {".pyc", ".pyo"}
@@ -73,7 +76,6 @@ def collect_repo_files(root: str) -> list:
                 continue
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, root).replace("\\", "/")
-            # Do not push multi-hundred-MB ROM zips inside git tree; upload via Release instead
             if os.path.getsize(full) > 50 * 1024 * 1024:
                 continue
             mode = "100755" if rel.endswith(".sh") else "100644"
@@ -141,7 +143,7 @@ def upload_all_files(owner_repo: str, token: str) -> str:
         f"{api_base}/git/commits",
         token,
         {
-            "message": "schumann: LineageOS 24 v2 fixes + GitHub Actions firmware builder",
+            "message": "schumann: switch to android_kernel_huawei_kirin980@android@17 direct Image.gz boot",
             "tree": new_tree["sha"],
             "parents": [head_sha],
         },
@@ -175,7 +177,7 @@ def upload_local_rom_to_release(owner_repo: str, token: str, local_file: str) ->
             {
                 "tag_name": tag,
                 "name": "Original Base ROM Input for Automated Build",
-                "body": "Holds original Schumann ROM .zip / kernel.img input for GitHub Actions.",
+                "body": "Holds original Schumann ROM .zip / boot.img input for GitHub Actions.",
                 "prerelease": True,
             },
         )
@@ -200,8 +202,8 @@ def upload_local_rom_to_release(owner_repo: str, token: str, local_file: str) ->
     print(f"[info] Uploaded {fname} ({fsize / (1024 * 1024):.1f} MiB) to Release '{tag}'")
 
 
-def trigger_workflow(owner_repo: str, token: str, branch: str, rom_url: str) -> None:
-    print("[3/3] Triggering GitHub Actions firmware build workflow...")
+def trigger_workflow(owner_repo: str, token: str, branch: str, rom_url: str, build_mode: str) -> None:
+    print(f"[3/3] Triggering GitHub Actions firmware build workflow (mode: {build_mode})...")
     api_base = f"https://api.github.com/repos/{owner_repo}"
     time.sleep(2.0)
     gh_api(
@@ -211,6 +213,7 @@ def trigger_workflow(owner_repo: str, token: str, branch: str, rom_url: str) -> 
         {
             "ref": branch,
             "inputs": {
+                "build_mode": build_mode,
                 "rom_or_kernel_url": rom_url,
                 "publish_release": True,
             },
@@ -219,13 +222,15 @@ def trigger_workflow(owner_repo: str, token: str, branch: str, rom_url: str) -> 
     print("\n==================================================================")
     print("SUCCESS! Cloud firmware build has started on GitHub Actions!")
     print(f"  Watch live progress: https://github.com/{owner_repo}/actions")
-    print(f"  Download finished FIXED .zip & .img (~10-15 min):")
+    print("  Download finished boot_schumann_permissive.img / FIXED .zip:")
     print(f"                       https://github.com/{owner_repo}/releases")
     print("==================================================================")
 
 
 def parse_owner_repo(raw: str) -> str:
     s = raw.strip().rstrip("/")
+    if not s:
+        return DEFAULT_REPO
     if s.endswith(".git"):
         s = s[:-4]
     if "github.com/" in s:
@@ -238,7 +243,7 @@ def parse_owner_repo(raw: str) -> str:
 
 def main() -> int:
     print("=== Huawei MediaPad M6 (SCM-W09) LineageOS 24 GitHub Cloud Builder ===")
-    raw_repo = input("1. Enter your GitHub repository (e.g. username/hw-lineageos): ").strip()
+    raw_repo = input(f"1. Enter your GitHub repository [default: {DEFAULT_REPO}]: ").strip()
     owner_repo = parse_owner_repo(raw_repo)
 
     token = os.environ.get("GITHUB_TOKEN", "").strip()
@@ -249,19 +254,22 @@ def main() -> int:
         return 1
 
     rom_input = input(
-        "3. Paste original lineage-24.0-*-schumann.zip local file path OR download URL: "
+        "3. Optional ROM .zip / boot.img path or URL (press ENTER to reuse repo secret / existing Release): "
     ).strip().strip('"')
-    if not rom_input:
-        print("ERROR: Original ROM .zip path or URL is required.", file=sys.stderr)
-        return 1
+
+    print("\n4. Select Build Mode:")
+    print("   [1] boot_only — Compile standalone boot.img / kernel.img ONLY (fast ~6 min, recommended when system & vendor are good)")
+    print("   [2] full_rom  — Compile boot.img + patch vendor.img + repack full ROM .zip (~15 min)")
+    mode_ans = input("   Enter choice [1/2, default: 1]: ").strip()
+    build_mode = "full_rom" if mode_ans in ("2", "full_rom", "full") else "boot_only"
 
     branch = upload_all_files(owner_repo, token)
 
-    if os.path.isfile(rom_input):
+    if rom_input and os.path.isfile(rom_input):
         upload_local_rom_to_release(owner_repo, token, rom_input)
-        trigger_workflow(owner_repo, token, branch, "")
+        trigger_workflow(owner_repo, token, branch, "", build_mode)
     else:
-        trigger_workflow(owner_repo, token, branch, rom_input)
+        trigger_workflow(owner_repo, token, branch, rom_input, build_mode)
 
     return 0
 

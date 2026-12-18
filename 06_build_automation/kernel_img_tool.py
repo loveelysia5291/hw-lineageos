@@ -4,14 +4,13 @@ Cross-platform Kirin 980 (Schumann / SCM-W09) kernel.img extractor & repacker.
 Works on Windows, Linux, WSL2, and GitHub Actions using only Python 3 stdlib.
 
 Features:
-  1. extract: Reads an Android boot image `kernel.img` / `boot.img` (or extracts it
+  1. extract: Reads an Android boot image `boot.img` / `kernel.img` (or extracts it
      directly from a LineageOS `.zip`), saves `header.json`, `ramdisk.bin`,
      `second.bin`, and unsigned AVB0/AVBf templates (if present), decompresses the
-     embedded `uniLoader.gz` payload, locates and validates the 4096-aligned
-     Flattened Device Tree (`blob/dtb`, `huawei,schumann-dtb-catalog-v1` or
-     single Kirin 980 DTB), and inspects BOE DVT2 panel presence.
-  2. repack: Packs a newly compiled `uniLoader.gz` into a flashable Kirin 980
-     `kernel.img` / `boot.img` (`ANDROID!` boot header v0/v1), preserving ramdisk,
+     `Image.gz` payload, locates and validates the embedded `.builtin_custom_dtb`
+     (`SCM_W09_VA` Kirin 980 DTB), and inspects BOE DVT2 panel presence.
+  2. repack: Packs a newly compiled `Image.gz` into a flashable Kirin 980
+     `boot.img` / `kernel.img` (`ANDROID!` boot header v0/v1), preserving ramdisk,
      header metadata, unsigned AVB0/AVBf hash footer, and configuring
      `--selinux enforcing` or `--selinux permissive`.
 """
@@ -314,7 +313,7 @@ def cmd_extract(args: argparse.Namespace) -> None:
     if kernel_payload[:2] == b"\x1f\x8b":
         uniloader_bin = gzip.decompress(kernel_payload)
         print(
-            f"[info] Decompressed gzipped uniLoader payload "
+            f"[info] Decompressed gzipped kernel payload "
             f"({len(kernel_payload)} -> {len(uniloader_bin)} bytes)"
         )
     else:
@@ -324,7 +323,7 @@ def cmd_extract(args: argparse.Namespace) -> None:
     dtb_path = os.path.join(args.out_dir, "dtb")
     with open(dtb_path, "wb") as f:
         f.write(dtb_blob)
-    print(f"[info] Saved uniLoader DTB blob -> {dtb_path}")
+    print(f"[info] Saved embedded DTB blob -> {dtb_path}")
 
 
 def cmd_repack(args: argparse.Namespace) -> None:
@@ -452,8 +451,8 @@ def main() -> int:
     p_ext.add_argument("--out-dir", "-o", required=True, help="Output directory for header.json and dtb")
     p_ext.set_defaults(func=cmd_extract)
 
-    p_rep = sub.add_parser("repack", help="Pack uniLoader.gz into flashable Kirin 980 kernel.img / boot.img")
-    p_rep.add_argument("--kernel", "-k", required=True, help="Path to compiled uniLoader.gz")
+    p_rep = sub.add_parser("repack", help="Pack Image.gz into flashable Kirin 980 boot.img / kernel.img")
+    p_rep.add_argument("--kernel", "-k", required=True, help="Path to compiled Image.gz")
     p_rep.add_argument("--output", "-o", required=True, help="Output kernel.img path")
     p_rep.add_argument("--template-img", help="Optional original kernel.img/boot.img or ROM.zip to copy header & ramdisk from")
     p_rep.add_argument("--template-json", help="Optional header.json produced by extract (also loads sibling ramdisk.bin & AVB template)")

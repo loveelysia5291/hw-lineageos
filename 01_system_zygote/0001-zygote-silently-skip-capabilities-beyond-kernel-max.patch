@@ -6,7 +6,7 @@ Subject: [PATCH] zygote: optional fallback to break silently on capabilities abo
 NOTE: Official LineageOS 24 resolves Chrome/WebView AppZygote crashes on
 Linux 4.9/4.14 kernels by merging Gerrit 508795 ("UPSTREAM: capabilities:
 Introduce CAP_CHECKPOINT_RESTORE") into the kernel (included as
-02_kernel_huawei_everest/0001-UPSTREAM-capabilities-Introduce-CAP_CHECKPOINT_RESTO.patch).
+02_kernel_huawei_kirin980/0001-UPSTREAM-capabilities-Introduce-CAP_CHECKPOINT_RESTO.patch).
 
 Once kernel patch 0001 is applied, this userspace patch is optional. If
 applied as defense-in-depth, break out of the ascending capability loop on

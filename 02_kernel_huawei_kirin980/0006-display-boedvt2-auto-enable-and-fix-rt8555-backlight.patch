@@ -1,33 +1,233 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
-Date: Wed, 16 Dec 2026 15:25:00 +0800
-Subject: [PATCH 6/6] display: lcdkit/dss: auto-enable BOE DVT2 panel and fix RT8555/BLPWM brightness
+Date: Fri, 18 Dec 2026 10:15:00 +0800
+Subject: [PATCH 6/6] display: kirin980: sync bootloader LCD panel in built-in FDT and fix RT8555/BLPWM brightness
 
-1. BOE DVT2 panel enablement (lcd_kit_disp.c):
-   Schumann boards with the BOE DVT2 panel ("boedvt2-nt35523-10p7-1600p-video",
-   node lcd_kit_scm_boedvt2_nt35523_10p7) fail to probe if the DTB leaves the
-   panel node with status = "disabled" during early of_platform_populate().
-   In lcd_kit_init(), locate the DT node matching /huawei,lcd_panel's
-   lcd_panel_type, promote its status to "ok" if disabled, and instantiate its
-   platform_device before platform_driver_register(&lcd_kit_driver).
-
-2. RT8555 (& LP8556) control_mode clobber fix (rt8555.c, lp8556.c):
-   rt8555_probe() parsed "rt8555_control_mode" (register 0x00, selecting I2C vs
-   PWM brightness control) into g_bl_info.reg[0], and then immediately ran
-   regmap_read(pchip->regmap, g_reg_addr[0], &g_bl_info.reg[0]) ("Only testing
-   rt8555 used"), overwriting g_bl_info.reg[0] with the chip's uninitialized
-   register value! Every subsequent rt8555_chip_init() wrote PWM control mode
-   into 0x00 so RT8555 ignored 10-bit I2C brightness writes from
-   rt8555_set_backlight(). Read probe/sysfs values into local buffers, prefer
-   client->dev.of_node, and skip I2C writes when !g_init_status (eliminating
-   "write bl level lsb/msb:0x0 failed" on screen-off).
-
-3. hisi_blpwm_set_bl() precision scaling & BLPWM_AND_CABC_MODE fix:
-   Initialize RT8555/LP8556 when bl_ic_ctrl_mode == BLPWM_AND_CABC_MODE and
-   convert/clamp bl_level via get_backlight_level() before computing
-   (bl_level << 16) | (blpwm_out_precision - bl_level) so 32-bit unsigned
-   subtraction cannot underflow into the upper 16 bits.
+1. Built-in FDT headroom & dynamic BOE DVT2 / INX panel sync
+   (builtin_custom_dtb.S, setup.c):
+   - Reserve 32 KiB FDT slack (.space 32768) in .builtin_custom_dtb so
+     fdt_open_into() and fdt_setprop() never fail with -FDT_ERR_NOSPACE.
+   - Sync the physical LCD panel detected by Huawei's bootloader
+     (e.g. BOE DVT2 "boedvt2-nt35523-10p7-1600p-video" vs INX
+     "inx-nt35523-10p7-1600p-video") from original_fdt into builtin_fdt
+     before early_init_dt_scan(), and convert BR_POWERON_CHARGE to
+     androidboot.mode=charger for powered-off charging.
+2. BOE DVT2 platform_device fallback (lcd_kit_disp.c):
+   Ensure the DT node matching disp_info->compatible is promoted to "ok"
+   and instantiated before platform_driver_register(&lcd_kit_driver).
+3. RT8555 (& LP8556) control_mode clobber fix (rt8555.c, lp8556.c):
+   Probe-test I2C into a local dummy variable instead of &g_bl_info.reg[0]
+   so "rt8555_control_mode" (0xc3, I2C brightness mode) parsed from DTS is
+   never overwritten by the uninitialized power-on PWM register value, and
+   skip I2C writes when !g_init_status on screen-off.
+4. hisi_blpwm_set_bl() precision scaling & BLPWM_AND_CABC_MODE fix.
 ---
+diff --git a/arch/arm64/kernel/builtin_custom_dtb.S b/arch/arm64/kernel/builtin_custom_dtb.S
+--- a/arch/arm64/kernel/builtin_custom_dtb.S
++++ b/arch/arm64/kernel/builtin_custom_dtb.S
+@@ -17,6 +17,8 @@
+ 	.global __builtin_custom_dtb_start
+ __builtin_custom_dtb_start:
+ 	.incbin CUSTOM_BUILTIN_DTB_PATH
++	/* Reserve 32 KiB FDT slack so fdt_open_into()/fdt_setprop() never fail with -FDT_ERR_NOSPACE */
++	.space 32768
+ 
+ 	.global __builtin_custom_dtb_end
+ __builtin_custom_dtb_end:
+diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -249,6 +249,16 @@
+ 	remove_cmdline_token(bootargs, "androidboot.swtype=factory");
+ 	remove_cmdline_token(bootargs, "setup_logctl=1");
+ 	remove_cmdline_token(bootargs, "product_phase=pre_delivery");
++	if (strstr(bootargs, "normal_reset_type=BR_POWERON_CHARGE")) {
++		char *mode_pos = strstr(bootargs, "androidboot.mode=normal");
++		size_t cur_len = strlen(bootargs);
++
++		if (mode_pos && cur_len + 2 <= sizeof(bootargs)) {
++			memmove(mode_pos + 24, mode_pos + 23,
++				cur_len - (size_t)(mode_pos - bootargs) - 23 + 1);
++			memcpy(mode_pos, "androidboot.mode=charger", 24);
++		}
++	}
+ 	ret = fdt_setprop(dst_fdt, dst_chosen, "bootargs",
+ 			  bootargs, strlen(bootargs) + 1);
+ 	if (ret)
+@@ -279,6 +289,165 @@
+ 	return 0;
+ }
+ 
++static bool __init builtin_dtb_get_str(const void *fdt, int node,
++				       const char *name, char *buf,
++				       size_t bufsz)
++{
++	const char *val;
++	int len;
++
++	buf[0] = '\0';
++	val = fdt_getprop(fdt, node, name, &len);
++	if (!val || len <= 1)
++		return false;
++	if (strnlen(val, (size_t)len) >= (size_t)len)
++		return false;
++	strlcpy(buf, val, bufsz);
++	return buf[0] != '\0';
++}
++
++static bool __init builtin_dtb_node_enabled(const void *fdt, int node)
++{
++	const char *val;
++	int len;
++
++	val = fdt_getprop(fdt, node, "status", &len);
++	if (!val)
++		return len == -FDT_ERR_NOTFOUND;
++	if (len <= 1 || strnlen(val, (size_t)len) >= (size_t)len)
++		return false;
++	return !strcmp(val, "ok") || !strcmp(val, "okay");
++}
++
++/*
++ * Sync the physical LCD panel detected by Huawei's bootloader (e.g. Schumann
++ * BOE DVT2 "boedvt2-nt35523-10p7-1600p-video" vs INX "inx-nt35523-10p7-1600p-video")
++ * from original_fdt into builtin_fdt before early_init_dt_scan().
++ * Non-fatal: keeps builtin_fdt defaults if bootloader panel is absent or unknown.
++ */
++static void __init builtin_dtb_sync_bootloader_panel(void *dst_fdt,
++						     const void *src_fdt)
++{
++	char src_type[128];
++	char src_panel_name[128];
++	char src_child_compat[128];
++	char matched_node[128];
++	char matched_compat[128];
++	char disable_nodes[4][128];
++	char cand_name[128];
++	char cand_compat[128];
++	int src_panel, src_cfg, dst_cfg, dst_panel, child, nlen;
++	int num_disable = 0;
++	int i;
++	const char *node_name;
++
++	src_type[0] = '\0';
++	src_panel_name[0] = '\0';
++	src_child_compat[0] = '\0';
++	matched_node[0] = '\0';
++	matched_compat[0] = '\0';
++
++	src_panel = fdt_path_offset(src_fdt, "/huawei,lcd_panel");
++	if (src_panel >= 0)
++		builtin_dtb_get_str(src_fdt, src_panel, "lcd_panel_type",
++				    src_type, sizeof(src_type));
++
++	src_cfg = fdt_path_offset(src_fdt, "/huawei,lcd_config");
++	if (src_cfg >= 0) {
++		for (child = fdt_first_subnode(src_fdt, src_cfg);
++		     child >= 0;
++		     child = fdt_next_subnode(src_fdt, child)) {
++			if (!builtin_dtb_node_enabled(src_fdt, child))
++				continue;
++			builtin_dtb_get_str(src_fdt, child,
++					    "lcd-kit,panel-name",
++					    src_panel_name,
++					    sizeof(src_panel_name));
++			builtin_dtb_get_str(src_fdt, child, "compatible",
++					    src_child_compat,
++					    sizeof(src_child_compat));
++			if (!src_type[0] ||
++			    (src_child_compat[0] &&
++			     !strcmp(src_type, src_child_compat)))
++				break;
++		}
++	}
++
++	if (!src_type[0] && !src_panel_name[0] && !src_child_compat[0])
++		return;
++
++	dst_cfg = fdt_path_offset(dst_fdt, "/huawei,lcd_config");
++	dst_panel = fdt_path_offset(dst_fdt, "/huawei,lcd_panel");
++	if (dst_cfg < 0 || dst_panel < 0)
++		return;
++
++	for (child = fdt_first_subnode(dst_fdt, dst_cfg);
++	     child >= 0;
++	     child = fdt_next_subnode(dst_fdt, child)) {
++		bool is_match = false;
++
++		node_name = fdt_get_name(dst_fdt, child, &nlen);
++		if (!node_name || nlen <= 0 ||
++		    (size_t)nlen >= sizeof(matched_node))
++			continue;
++
++		builtin_dtb_get_str(dst_fdt, child, "lcd-kit,panel-name",
++				    cand_name, sizeof(cand_name));
++		builtin_dtb_get_str(dst_fdt, child, "compatible",
++				    cand_compat, sizeof(cand_compat));
++
++		if (src_panel_name[0] && cand_name[0] &&
++		    !strcmp(src_panel_name, cand_name))
++			is_match = true;
++		else if (src_type[0] && cand_compat[0] &&
++			 !strcmp(src_type, cand_compat))
++			is_match = true;
++		else if (src_child_compat[0] && cand_compat[0] &&
++			 !strcmp(src_child_compat, cand_compat))
++			is_match = true;
++
++		if (is_match && !matched_node[0] && cand_compat[0]) {
++			strlcpy(matched_node, node_name, sizeof(matched_node));
++			strlcpy(matched_compat, cand_compat,
++				sizeof(matched_compat));
++		} else if (builtin_dtb_node_enabled(dst_fdt, child) &&
++			   num_disable < 4) {
++			strlcpy(disable_nodes[num_disable], node_name,
++				sizeof(disable_nodes[0]));
++			num_disable++;
++		}
++	}
++
++	if (!matched_node[0])
++		return;
++
++	for (i = 0; i < num_disable; i++) {
++		dst_cfg = fdt_path_offset(dst_fdt, "/huawei,lcd_config");
++		if (dst_cfg < 0)
++			return;
++		child = fdt_subnode_offset(dst_fdt, dst_cfg, disable_nodes[i]);
++		if (child >= 0)
++			fdt_setprop(dst_fdt, child, "status", "disabled",
++				    sizeof("disabled"));
++	}
++
++	dst_cfg = fdt_path_offset(dst_fdt, "/huawei,lcd_config");
++	if (dst_cfg >= 0) {
++		child = fdt_subnode_offset(dst_fdt, dst_cfg, matched_node);
++		if (child >= 0)
++			fdt_setprop(dst_fdt, child, "status", "ok",
++				    sizeof("ok"));
++	}
++
++	dst_panel = fdt_path_offset(dst_fdt, "/huawei,lcd_panel");
++	if (dst_panel >= 0)
++		fdt_setprop(dst_fdt, dst_panel, "lcd_panel_type",
++			    matched_compat, strlen(matched_compat) + 1);
++
++	pr_info("Built-in DTB: synced active LCD panel '%s' (%s)\n",
++		matched_node, matched_compat);
++}
++
+ static void *__init setup_machine_fdt_try_builtin(void *original_fdt)
+ {
+ 	void *builtin_fdt;
+@@ -303,6 +472,7 @@
+ 		ret = builtin_dtb_copy_chosen_props(builtin_fdt, original_fdt);
+ 		if (ret)
+ 			pr_warn("Built-in DTB copy /chosen failed: %d\n", ret);
++		builtin_dtb_sync_bootloader_panel(builtin_fdt, original_fdt);
+ 	}
+ 
+ 	if (!early_init_dt_scan(builtin_fdt)) {
 diff --git a/drivers/devkit/lcdkit/lcdkit3.0/kernel/hisi/src/lcd_kit_disp.c b/drivers/devkit/lcdkit/lcdkit3.0/kernel/hisi/src/lcd_kit_disp.c
 --- a/drivers/devkit/lcdkit/lcdkit3.0/kernel/hisi/src/lcd_kit_disp.c
 +++ b/drivers/devkit/lcdkit/lcdkit3.0/kernel/hisi/src/lcd_kit_disp.c
@@ -39,7 +239,7 @@ diff --git a/drivers/devkit/lcdkit/lcdkit3.0/kernel/hisi/src/lcd_kit_disp.c b/dr
  #include "hisi_fb.h"
  #include "lcd_kit_common.h"
  #include "lcd_kit_dbg.h"
-@@ -1623,6 +1624,59 @@
+@@ -1641,6 +1642,59 @@
  		transfer_power_config(power, LCD_POWER_LEN, &power_hdl->lcd_aod);
  }
  
@@ -99,7 +299,7 @@ diff --git a/drivers/devkit/lcdkit/lcdkit3.0/kernel/hisi/src/lcd_kit_disp.c b/dr
  static int __init lcd_kit_init(void)
  {
  	int ret = LCD_KIT_OK;
-@@ -1656,6 +1710,7 @@
+@@ -1674,6 +1728,7 @@
  	strncpy((char *)lcd_kit_driver.driver.of_match_table->compatible,
  		disp_info->compatible, len > (LCD_KIT_PANEL_COMP_LENGTH - 1) ?
  		(LCD_KIT_PANEL_COMP_LENGTH - 1) : len);

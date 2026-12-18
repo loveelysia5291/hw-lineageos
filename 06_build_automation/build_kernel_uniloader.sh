@@ -3,9 +3,11 @@
 #
 # Automated Linux / WSL2 / CI build script for Huawei MediaPad M6 10.8 (SCM-W09 / schumann)
 # Compiles:
-#   1. Huawei-Dev/android_kernel_huawei_everest (branch android@17) + patches 0001..0006
-#   2. Huawei-Dev/bootable_uniloader (branch k980) + patch 0001 (BOE DVT2 fallback)
-#   3. Flashable kernel_schumann_enforcing.img & kernel_schumann_permissive.img
+#   1. Huawei-Dev/android_kernel_huawei_kirin980 (branch android@17) + patches 0001..0006
+#   2. Built-in SCM_W09_VA FDT (arch/arm64/boot/dts/hisilicon/scm_w09_va.dts -> .builtin_custom_dtb)
+#   3. Direct arch/arm64/boot/Image.gz (NO uniLoader — matches Huawei-Dev Schumann architecture)
+#   4. Flashable boot_schumann_permissive.img / boot_schumann_enforcing.img
+#      (and kernel_schumann_*.img aliases) preserving original ramdisk + AVB0/AVBf footer.
 
 set -euo pipefail
 
@@ -14,7 +16,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 INPUT_SOURCE="${1:-${DTB_OR_ROM_PATH:-}}"
 
 if [[ -z "${INPUT_SOURCE}" || ! -f "${INPUT_SOURCE}" ]]; then
-    echo "Usage: $0 </path/to/lineage-24.0-schumann.zip | /path/to/kernel.img | /path/to/dtb>" >&2
+    echo "Usage: $0 </path/to/lineage-24.0-schumann.zip | /path/to/boot.img | /path/to/kernel.img>" >&2
     exit 1
 fi
 
@@ -24,23 +26,31 @@ JOBS="${JOBS:-$(nproc --all)}"
 
 mkdir -p "${WORK_DIR}" "${OUT_DIR}"
 
-echo "==> [1/6] Preparing embedded DTB blob from ${INPUT_SOURCE}"
+echo "==> [1/5] Extracting boot header, ramdisk & AVB template from ${INPUT_SOURCE}"
 EXTRACTED_DIR="${WORK_DIR}/extracted_boot"
+rm -rf "${EXTRACTED_DIR}"
 mkdir -p "${EXTRACTED_DIR}"
 TEMPLATE_ARGS=()
 
 MAGIC_HEX="$(head -c 4 "${INPUT_SOURCE}" | od -An -tx1 | tr -d ' \n')"
 if [[ "${MAGIC_HEX}" == "d00dfeed" ]]; then
-    cp -f "${INPUT_SOURCE}" "${EXTRACTED_DIR}/dtb"
-    echo "[info] Using raw FDT/DTB file directly: ${INPUT_SOURCE}"
+    if [[ "${ALLOW_EMPTY_RAMDISK:-0}" != "1" ]]; then
+        echo "ERROR: ${INPUT_SOURCE} is a raw DTB without Android ramdisk. Provide the original ROM .zip or boot.img/kernel.img so first-stage init ramdisk is preserved." >&2
+        exit 1
+    fi
+    echo "[warn] Raw DTB input provided with ALLOW_EMPTY_RAMDISK=1; boot image will have empty ramdisk."
 else
     python3 "${SCRIPT_DIR}/kernel_img_tool.py" extract \
         --input "${INPUT_SOURCE}" \
         --out-dir "${EXTRACTED_DIR}"
+    if [[ ! -s "${EXTRACTED_DIR}/ramdisk.bin" && "${ALLOW_EMPTY_RAMDISK:-0}" != "1" ]]; then
+        echo "ERROR: Extracted boot template has no ramdisk.bin! Cannot produce bootable Android 17 boot image." >&2
+        exit 1
+    fi
     TEMPLATE_ARGS=(--template-json "${EXTRACTED_DIR}/header.json")
 fi
 
-echo "==> [2/6] Fetching LineageOS prebuilt Clang r416183b + aarch64 GCC 4.9 binutils"
+echo "==> [2/5] Fetching LineageOS prebuilt Clang r416183b + aarch64 GCC 4.9 binutils"
 TC_DIR="${WORK_DIR}/toolchains"
 mkdir -p "${TC_DIR}"
 
@@ -60,33 +70,46 @@ fi
 
 export PATH="${TC_DIR}/clang/bin:${TC_DIR}/gcc-arm64/bin:${PATH}"
 
-echo "==> [3/6] Cloning & patching Huawei-Dev/android_kernel_huawei_everest (android@17)"
+echo "==> [3/5] Cloning & patching Huawei-Dev/android_kernel_huawei_kirin980 (android@17)"
 KERNEL_SRC="${WORK_DIR}/k"
 if [[ ! -d "${KERNEL_SRC}/.git" ]]; then
     git clone --depth=1 -b "android@17" \
-        https://github.com/Huawei-Dev/android_kernel_huawei_everest.git \
+        https://github.com/Huawei-Dev/android_kernel_huawei_kirin980.git \
         "${KERNEL_SRC}"
 else
     rm -rf "${KERNEL_SRC}/out"
-    git -C "${KERNEL_SRC}" reset --hard HEAD
+    git -C "${KERNEL_SRC}" fetch --depth=1 origin "android@17"
+    git -C "${KERNEL_SRC}" checkout -f FETCH_HEAD
+    git -C "${KERNEL_SRC}" reset --hard FETCH_HEAD
     git -C "${KERNEL_SRC}" clean -fd
 fi
 
-for patch_file in "${REPO_ROOT}/02_kernel_huawei_everest"/000*.patch; do
+echo "[info] Kernel HEAD: $(git -C "${KERNEL_SRC}" log -1 --oneline)"
+
+for patch_file in "${REPO_ROOT}/02_kernel_huawei_kirin980"/000*.patch; do
     echo "  -> Applying $(basename "${patch_file}")"
     git -C "${KERNEL_SRC}" apply --check "${patch_file}"
     git -C "${KERNEL_SRC}" apply "${patch_file}"
 done
 
-echo "==> [4/6] Compiling Linux 4.14 Kirin 980 Image (merge_kirin980_defconfig)"
+echo "==> [4/5] Compiling SCM_W09_VA DTB + Linux 4.14 Kirin 980 Image.gz (merge_kirin980_defconfig)"
 # Use O=out (direct subdirectory of KERNEL_SRC) so Kbuild sets srctree=.. (2 chars),
 # avoiding /bin/sh E2BIG ("Argument list too long") on drivers/hisi/modem's ~1,500 -I flags.
 KOUT="${KERNEL_SRC}/out"
 rm -rf "${KOUT}"
 mkdir -p "${KOUT}"
 
-# Match Huawei-Dev BoardConfigCommon.mk (TARGET_KERNEL_CLANG_VERSION := r416183b,
-# TARGET_KERNEL_LLVM_BINUTILS := false)
+BUILTIN_DTS="${KERNEL_SRC}/arch/arm64/boot/dts/hisilicon/scm_w09_va.dts"
+BUILTIN_DTB="${KOUT}/scm_w09_va.dtb"
+
+if [[ ! -f "${BUILTIN_DTS}" ]]; then
+    echo "ERROR: Missing ${BUILTIN_DTS} in android_kernel_huawei_kirin980 tree!" >&2
+    exit 1
+fi
+
+dtc -q -I dts -O dtb -p 16384 -o "${BUILTIN_DTB}" "${BUILTIN_DTS}"
+echo "[info] Compiled built-in DTB: ${BUILTIN_DTB} ($(stat -c%s "${BUILTIN_DTB}") bytes)"
+
 KERNEL_MAKE_ARGS=(
     -C "${KERNEL_SRC}"
     O=out
@@ -97,67 +120,49 @@ KERNEL_MAKE_ARGS=(
     CLANG_TRIPLE=aarch64-linux-gnu-
     CROSS_COMPILE=aarch64-linux-android-
     HOSTCFLAGS="-fuse-ld=lld -Wno-unused-command-line-argument"
+    KAFLAGS="-DCUSTOM_BUILTIN_DTB_PATH=\"${BUILTIN_DTB}\""
 )
 
 make "${KERNEL_MAKE_ARGS[@]}" merge_kirin980_defconfig
-make "${KERNEL_MAKE_ARGS[@]}" -j"${JOBS}" Image
+make "${KERNEL_MAKE_ARGS[@]}" -j"${JOBS}" Image Image.gz
 
-if [[ ! -f "${KOUT}/arch/arm64/boot/Image" ]]; then
-    echo "ERROR: Kernel Image build failed!" >&2
+if [[ ! -f "${KOUT}/arch/arm64/boot/Image.gz" || ! -f "${KOUT}/arch/arm64/boot/Image" ]]; then
+    echo "ERROR: Kernel Image.gz build failed!" >&2
     exit 1
 fi
 
-echo "==> [5/6] Cloning, patching & compiling Huawei-Dev/bootable_uniloader (k980 / schumann_defconfig)"
-UNILOADER_SRC="${WORK_DIR}/bootable_uniloader"
-if [[ ! -d "${UNILOADER_SRC}/.git" ]]; then
-    git clone --depth=1 -b "k980" \
-        https://github.com/Huawei-Dev/bootable_uniloader.git \
-        "${UNILOADER_SRC}"
-else
-    git -C "${UNILOADER_SRC}" reset --hard HEAD
-    git -C "${UNILOADER_SRC}" clean -fd
+if ! grep -aq "SCM_W09_VA" "${KOUT}/arch/arm64/boot/Image"; then
+    echo "ERROR: Compiled Image is missing embedded SCM_W09_VA .builtin_custom_dtb!" >&2
+    exit 1
 fi
+echo "[info] Verified embedded SCM_W09_VA .builtin_custom_dtb inside Image ($(stat -c%s "${KOUT}/arch/arm64/boot/Image.gz") bytes gzipped)"
 
-for patch_file in "${REPO_ROOT}/05_bootable_uniloader"/000*.patch; do
-    echo "  -> Applying $(basename "${patch_file}")"
-    git -C "${UNILOADER_SRC}" apply --check "${patch_file}"
-    git -C "${UNILOADER_SRC}" apply "${patch_file}"
-done
-
-if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
-    UL_CROSS="aarch64-linux-gnu-"
-else
-    UL_CROSS="aarch64-linux-android-"
-fi
-
-make -C "${UNILOADER_SRC}" ARCH=aarch64 CROSS_COMPILE="${UL_CROSS}" distclean
-mkdir -p "${UNILOADER_SRC}/blob"
-cp -f "${KOUT}/arch/arm64/boot/Image" "${UNILOADER_SRC}/blob/Image"
-cp -f "${EXTRACTED_DIR}/dtb" "${UNILOADER_SRC}/blob/dtb"
-
-make -C "${UNILOADER_SRC}" ARCH=aarch64 CROSS_COMPILE="${UL_CROSS}" schumann_defconfig
-make -C "${UNILOADER_SRC}" ARCH=aarch64 CROSS_COMPILE="${UL_CROSS}" -j"${JOBS}"
-
-echo "==> [6/6] Packing flashable Schumann kernel images into ${OUT_DIR}"
-cp -f "${KOUT}/arch/arm64/boot/Image" "${OUT_DIR}/Image"
-cp -f "${UNILOADER_SRC}/uniLoader.gz" "${OUT_DIR}/uniLoader.gz"
+echo "==> [5/5] Packing flashable Schumann boot/kernel images into ${OUT_DIR}"
+cp -f "${KOUT}/arch/arm64/boot/Image.gz" "${OUT_DIR}/Image.gz"
 
 python3 "${SCRIPT_DIR}/kernel_img_tool.py" repack \
-    --kernel "${UNILOADER_SRC}/uniLoader.gz" \
-    --selinux enforcing \
-    "${TEMPLATE_ARGS[@]}" \
-    --output "${OUT_DIR}/kernel_schumann_enforcing.img"
-
-python3 "${SCRIPT_DIR}/kernel_img_tool.py" repack \
-    --kernel "${UNILOADER_SRC}/uniLoader.gz" \
+    --kernel "${KOUT}/arch/arm64/boot/Image.gz" \
     --selinux permissive \
     "${TEMPLATE_ARGS[@]}" \
-    --output "${OUT_DIR}/kernel_schumann_permissive.img"
+    --output "${OUT_DIR}/boot_schumann_permissive.img"
+
+python3 "${SCRIPT_DIR}/kernel_img_tool.py" repack \
+    --kernel "${KOUT}/arch/arm64/boot/Image.gz" \
+    --selinux enforcing \
+    "${TEMPLATE_ARGS[@]}" \
+    --output "${OUT_DIR}/boot_schumann_enforcing.img"
+
+cp -f "${OUT_DIR}/boot_schumann_permissive.img" "${OUT_DIR}/kernel_schumann_permissive.img"
+cp -f "${OUT_DIR}/boot_schumann_enforcing.img" "${OUT_DIR}/kernel_schumann_enforcing.img"
 
 (
     cd "${OUT_DIR}"
-    sha256sum kernel_schumann_enforcing.img kernel_schumann_permissive.img \
+    sha256sum \
+        boot_schumann_permissive.img \
+        boot_schumann_enforcing.img \
+        kernel_schumann_permissive.img \
+        kernel_schumann_enforcing.img \
         | tee SHA256SUMS.txt
 )
 
-echo "BUILD COMPLETE: ${OUT_DIR}/kernel_schumann_permissive.img & kernel_schumann_enforcing.img"
+echo "BUILD COMPLETE: ${OUT_DIR}/boot_schumann_permissive.img & ${OUT_DIR}/boot_schumann_enforcing.img"

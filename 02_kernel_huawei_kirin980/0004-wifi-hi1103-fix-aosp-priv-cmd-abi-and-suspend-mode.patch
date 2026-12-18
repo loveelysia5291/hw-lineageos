@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
-Date: Wed, 16 Dec 2026 15:15:00 +0800
+Date: Fri, 18 Dec 2026 10:05:00 +0800
 Subject: [PATCH 4/6] wifi: hi1103: support AOSP android_wifi_priv_cmd ABI and trim sleep wakelock
 
 1. Standard 64-bit AOSP wpa_supplicant passes struct android_wifi_priv_cmd
@@ -34,7 +34,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.h 
 diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c b/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c
 --- a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c
 +++ b/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c
-@@ -5392,6 +5392,61 @@
+@@ -5397,6 +5397,61 @@
  }
  
  
@@ -96,7 +96,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
  OAL_STATIC oal_int32 wal_ioctl_judge_input_param_length_etc(wal_wifi_priv_cmd_stru st_priv_cmd, oal_uint32 ul_cmd_length, oal_uint16 us_adjust_val)
  {
      /* ????+1?? ?????????????????????????????????? */
-@@ -5688,7 +5743,7 @@
+@@ -5693,7 +5748,7 @@
          return -OAL_EFAIL;
      }
  
@@ -105,7 +105,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
  
      return OAL_SUCC;
  }
-@@ -5705,7 +5760,7 @@
+@@ -5710,7 +5765,7 @@
  
      uc_val = (oal_uint8)l_priv_value;
  
@@ -114,16 +114,16 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
  
      return OAL_SUCC;
  }
-@@ -5873,7 +5928,7 @@
-             return -OAL_EFAIL;
-         }
+@@ -5818,7 +5873,7 @@
+         return -OAL_EFAIL;
+     }
  
--        if(oal_copy_to_user(pst_ifr->ifr_data+8, pc_cmd, 2*OAL_SIZEOF(oal_uint32)))
-+        if(oal_copy_to_user(wal_priv_cmd_user_buf(pst_ifr), pc_cmd, 2*OAL_SIZEOF(oal_uint32)))
-         {
-             OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_GET_NRCOEX_INFO Failed to copy ioctl_data to user !");
-             return -OAL_EFAIL;
-@@ -5891,6 +5946,7 @@
+-    if (oal_copy_to_user(pst_ifr->ifr_data + 8, pc_cmd, 2 * OAL_SIZEOF(oal_uint32))) {
++    if (oal_copy_to_user(wal_priv_cmd_user_buf(pst_ifr), pc_cmd, 2 * OAL_SIZEOF(oal_uint32))) {
+         OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_GET_NRCOEX_INFO Failed to copy ioctl_data to user !");
+         return -OAL_EFAIL;
+     }
+@@ -5923,6 +5978,7 @@
  {
  #if (_PRE_MULTI_CORE_MODE_OFFLOAD_DMAC == _PRE_MULTI_CORE_MODE)
      wal_wifi_priv_cmd_stru  st_priv_cmd;
@@ -131,7 +131,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
      oal_int8    *pc_command         = OAL_PTR_NULL;
      oal_int32    l_ret              = 0;
      oal_int32    l_value;
-@@ -5923,16 +5979,9 @@
+@@ -5955,16 +6011,9 @@
          return OAL_SUCC;
      }
  #endif //#ifdef _PRE_WLAN_FEATURE_DFR
@@ -151,7 +151,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
          return l_ret;
      }
  
-@@ -5949,7 +5998,7 @@
+@@ -5981,7 +6030,7 @@
      /* ????wpa_supplicant ?????????????? */
      memset_s(pc_command, (oal_uint32)(st_priv_cmd.ul_total_len + 5), 0, (oal_uint32)(st_priv_cmd.ul_total_len + 5));
  
@@ -160,7 +160,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
      if (l_ret != 0)
      {
          OAM_ERROR_LOG0(0, OAM_SF_ANY, "{wal_vendor_priv_cmd_etc::oal_copy_from_user: -OAL_EFAIL }\r\n");
-@@ -6127,7 +6176,7 @@
+@@ -6159,7 +6208,7 @@
                                   CMD_CAPA_DBDC_NOT_SUPP, CMD_CAPA_DBDC_NOT_SUPP_LEN);
  #endif
  
@@ -169,7 +169,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
          if (OAL_UNLIKELY(OAL_SUCC != l_ret))
          {
              OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_GET_CAPA_DBDC Failed to copy ioctl_data to user !");
-@@ -6228,7 +6277,7 @@
+@@ -6260,7 +6309,7 @@
          /* ????ht40?????? */
          *pc_command = wlan_customize_etc.uc_disable_capab_2ght40;
  
@@ -178,7 +178,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
          {
              OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc: Failed to copy ioctl_data to user !");
              oal_free(pc_command);
-@@ -6267,7 +6316,7 @@
+@@ -6299,7 +6348,7 @@
          pl_value  = (oal_int32 *)pc_command;
          *pl_value = l_value;
  
@@ -187,7 +187,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
          {
              OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_VOWIFi_GET_MODE Failed to copy ioctl_data to user !");
              oal_free(pc_command);
-@@ -6294,7 +6343,7 @@
+@@ -6326,7 +6375,7 @@
  
          OAM_WARNING_LOG1(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc::CMD_GET_WIFI_PRVI_FEATURE_CAPABILITY = [%x]!",*pl_value);
  
@@ -196,7 +196,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
          {
              OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_GET_WIFI_PRVI_FEATURE_CAPABILITY Failed to copy ioctl_data to user !");
              oal_free(pc_command);
-@@ -6319,7 +6368,7 @@
+@@ -6351,7 +6400,7 @@
          pc_command[ret_len] = '\0';
          l_memcpy_ret += memcpy_s(pc_command, (oal_uint32)(ret_len + 1),
                                   CMD_VOWIFI_IS_SUPPORT_REPLY, CMD_VOWIFI_IS_SUPPORT_REPLY_LEN);
@@ -205,7 +205,7 @@ diff --git a/drivers/connectivity/hi11xx/hi1103/wifi/1103/wal/wal_linux_ioctl.c 
          {
              OAM_ERROR_LOG0(0, OAM_SF_ANY, "wal_vendor_priv_cmd_etc:CMD_VOWIFI_IS_SUPPORT Failed to copy ioctl_data to user !");
              oal_free(pc_command);
-@@ -17623,7 +17672,7 @@
+@@ -17655,7 +17704,7 @@
          OAM_ERROR_LOG0(0, OAM_SF_CFG, "wal_ioctl_get_psm_stat: stat len is 0!");
          return OAL_FAIL;
      }

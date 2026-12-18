@@ -1,14 +1,22 @@
-name: Build Schumann (SCM-W09) Patched Firmware (Kernel + Full ROM ZIP)
+name: Build Schumann (SCM-W09) Patched Firmware (Boot Only or Full ROM)
 
 on:
   workflow_dispatch:
     inputs:
+      build_mode:
+        description: "編譯選項：boot_only = 單獨編譯 boot 核心 (~6分鐘) | full_rom = 編譯完整 ROM 全包 (.zip + vendor + boot)"
+        required: true
+        type: choice
+        default: "boot_only"
+        options:
+          - "boot_only"
+          - "full_rom"
       rom_or_kernel_url:
-        description: "Optional ROM .zip or kernel.img URL override (leave BLANK to use SCHUMANN_ROM_OR_KERNEL_URL secret or GitHub Release attachment)"
+        description: "選填：原版 ROM .zip 或 boot.img 下載網址（留空則自動使用 Repo Secret 或現有 Release 模板）"
         required: false
         default: ""
       publish_release:
-        description: "Publish compiled FIXED ROM .zip & kernel.img directly to this repo's GitHub Releases page"
+        description: "編譯完成後自動發佈至 GitHub Releases 供直接下載"
         required: false
         type: boolean
         default: true
@@ -24,7 +32,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Free runner disk space for 1.5 GB ROM repack + kernel build
+      - name: Free runner disk space for ROM repack + kernel build
+        if: ${{ github.event.inputs.build_mode == 'full_rom' }}
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           df -h
@@ -38,14 +47,33 @@ jobs:
             gcc-aarch64-linux-gnu git gzip kmod libelf-dev libncurses-dev \
             libssl-dev lz4 python3 python3-pip rsync unzip xz-utils zip
 
-      - name: Obtain original Schumann ROM .zip or kernel.img
+      - name: Obtain Schumann ROM .zip or boot.img template
         id: source
         env:
           INPUT_URL: ${{ github.event.inputs.rom_or_kernel_url || secrets.SCHUMANN_ROM_OR_KERNEL_URL }}
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'boot_only' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "${RUNNER_TEMP}/input"
           DEST="${RUNNER_TEMP}/input/source.bin"
+
+          # In boot_only mode, if no explicit URL override was given and a previous Release already has
+          # kernel_schumann_permissive.img (25 MB), prefer that fast 25 MB download over a 1.6 GB full ROM download!
+          if [[ -z "${{ github.event.inputs.rom_or_kernel_url }}" && "${BUILD_MODE}" == "boot_only" ]]; then
+            PREV_TAG="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 10 --json tagName --jq '[.[].tagName | select(startswith("schumann-fixed-run"))][0] // empty' 2>/dev/null || true)"
+            if [[ -n "${PREV_TAG}" ]]; then
+              echo "Fast boot_only mode — fetching 25 MB boot ramdisk/header template from Release '${PREV_TAG}'..."
+              if gh release download "${PREV_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "boot_schumann_permissive.img" --dir "${RUNNER_TEMP}/input" 2>/dev/null && [[ -f "${RUNNER_TEMP}/input/boot_schumann_permissive.img" ]]; then
+                echo "source_path=${RUNNER_TEMP}/input/boot_schumann_permissive.img" >> "${GITHUB_OUTPUT}"
+                ls -lh "${RUNNER_TEMP}/input"
+                exit 0
+              elif gh release download "${PREV_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "kernel_schumann_permissive.img" --dir "${RUNNER_TEMP}/input" 2>/dev/null && [[ -f "${RUNNER_TEMP}/input/kernel_schumann_permissive.img" ]]; then
+                echo "source_path=${RUNNER_TEMP}/input/kernel_schumann_permissive.img" >> "${GITHUB_OUTPUT}"
+                ls -lh "${RUNNER_TEMP}/input"
+                exit 0
+              fi
+            fi
+          fi
 
           if [[ -n "${INPUT_URL}" ]]; then
             if [[ "${INPUT_URL}" == *"mega.nz/"* || "${INPUT_URL}" == *"mega.co.nz/"* ]]; then
@@ -62,32 +90,42 @@ jobs:
             fi
             echo "source_path=${DEST}" >> "${GITHUB_OUTPUT}"
           elif BASE_TAG="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 20 --json tagName --jq '[.[].tagName | select(startswith("schumann-fixed-run") | not)][0] // empty' 2>/dev/null)" && [[ -n "${BASE_TAG}" ]]; then
-            echo "No URL entered — downloading original ROM .zip / kernel.img from GitHub Release '${BASE_TAG}' in ${GITHUB_REPOSITORY}..."
+            echo "Downloading base ROM .zip / boot.img from GitHub Release '${BASE_TAG}' in ${GITHUB_REPOSITORY}..."
             gh release download "${BASE_TAG}" --repo "${GITHUB_REPOSITORY}" --dir "${RUNNER_TEMP}/input"
-            FOUND="$(find "${RUNNER_TEMP}/input" -maxdepth 1 -type f \( -name "*.zip" -o -name "*.img" -o -name "dtb" \) | head -n 1)"
+            FOUND="$(find "${RUNNER_TEMP}/input" -maxdepth 1 -type f \( -name "*.zip" -o -name "*.img" \) | head -n 1)"
             if [[ -z "${FOUND}" ]]; then
               echo "::error::Release '${BASE_TAG}' contained no .zip or .img attachment."
               exit 1
             fi
             echo "Using Release attachment: ${FOUND}"
             echo "source_path=${FOUND}" >> "${GITHUB_OUTPUT}"
-          elif [[ -f "06_build_automation/input/dtb" ]]; then
-            echo "source_path=${GITHUB_WORKSPACE}/06_build_automation/input/dtb" >> "${GITHUB_OUTPUT}"
+          elif PREV_TAG="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 10 --json tagName --jq '[.[].tagName | select(startswith("schumann-fixed-run"))][0] // empty' 2>/dev/null)" && [[ -n "${PREV_TAG}" ]]; then
+            echo "Using ramdisk & boot header template from previous Release '${PREV_TAG}'..."
+            gh release download "${PREV_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "*schumann_permissive.img" --dir "${RUNNER_TEMP}/input"
+            FOUND="$(find "${RUNNER_TEMP}/input" -maxdepth 1 -type f -name "*schumann_permissive.img" | head -n 1)"
+            if [[ -z "${FOUND}" ]]; then
+              echo "::error::Could not locate boot template in '${PREV_TAG}'."
+              exit 1
+            fi
+            echo "source_path=${FOUND}" >> "${GITHUB_OUTPUT}"
+          elif [[ -f "06_build_automation/input/boot.img" ]]; then
+            echo "source_path=${GITHUB_WORKSPACE}/06_build_automation/input/boot.img" >> "${GITHUB_OUTPUT}"
           elif [[ -f "06_build_automation/input/kernel.img" ]]; then
             echo "source_path=${GITHUB_WORKSPACE}/06_build_automation/input/kernel.img" >> "${GITHUB_OUTPUT}"
           else
-            echo "::error::Set the SCHUMANN_ROM_OR_KERNEL_URL Actions secret, provide rom_or_kernel_url, or upload the original lineage-24.0-*-schumann.zip to a GitHub Release in this repository."
+            echo "::error::Set the SCHUMANN_ROM_OR_KERNEL_URL Actions secret, provide rom_or_kernel_url, or upload the original lineage-24.0-*-schumann.zip / boot.img to a GitHub Release in this repository."
             exit 1
           fi
 
           ls -lh "${RUNNER_TEMP}/input" || true
 
-      - name: Compile patched Kirin 980 kernel + uniLoader
+      - name: Compile patched Huawei-Dev/android_kernel_huawei_kirin980 (android@17) Image.gz
         run: |
           chmod +x 06_build_automation/build_kernel_uniloader.sh
           ./06_build_automation/build_kernel_uniloader.sh "${{ steps.source.outputs.source_path }}"
 
-      - name: Repack full flashable ROM .zip & vendor_fixed.img
+      - name: Repack full flashable ROM .zip & vendor_fixed.img (full_rom mode)
+        if: ${{ github.event.inputs.build_mode == 'full_rom' }}
         run: |
           SRC="${{ steps.source.outputs.source_path }}"
           if unzip -tq "${SRC}" >/dev/null 2>&1; then
@@ -95,21 +133,24 @@ jobs:
             chmod +x 06_build_automation/patch_vendor_image.sh 06_build_automation/repack_full_rom_zip.sh
             sudo ./06_build_automation/repack_full_rom_zip.sh \
               "${SRC}" \
-              "out/kernel_schumann_permissive.img" \
+              "out/boot_schumann_permissive.img" \
               "out/lineage-24.0-schumann-FIXED.zip"
             sudo chown -R "$(id -u):$(id -g)" out/
           else
-            echo "Input is raw kernel.img/dtb (not full ROM .zip); outputting compiled kernel images only."
+            echo "::error::full_rom mode requires a full ROM .zip input, but input was a standalone boot/kernel.img. Provide the full ROM .zip URL or select boot_only mode."
+            exit 1
           fi
           ls -lh out/
 
-      - name: Upload kernel workflow artifacts
+      - name: Upload boot/kernel workflow artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: schumann-lineageos24-patched-kernel
+          name: schumann-lineageos24-patched-boot
           path: |
-            out/kernel_schumann_enforcing.img
+            out/boot_schumann_permissive.img
+            out/boot_schumann_enforcing.img
             out/kernel_schumann_permissive.img
+            out/kernel_schumann_enforcing.img
             out/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -117,19 +158,22 @@ jobs:
         if: ${{ github.event.inputs.publish_release == 'true' || github.event.inputs.publish_release == true }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'boot_only' }}
         run: |
           TAG="schumann-fixed-run${GITHUB_RUN_NUMBER}"
           ASSETS=()
           for f in \
-            out/lineage-24.0-schumann-FIXED.zip \
-            out/vendor_fixed.img \
+            out/boot_schumann_permissive.img \
+            out/boot_schumann_enforcing.img \
             out/kernel_schumann_permissive.img \
             out/kernel_schumann_enforcing.img \
+            out/lineage-24.0-schumann-FIXED.zip \
+            out/vendor_fixed.img \
             out/SHA256SUMS.txt; do
             [[ -f "${f}" ]] && ASSETS+=("${f}")
           done
           gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --cleanup-tag --yes 2>/dev/null || true
           gh release create "${TAG}" "${ASSETS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "LineageOS 24 Schumann (SCM-W09) Patched Firmware (#${GITHUB_RUN_NUMBER})" \
-            --notes "Automated build with Chrome CAP_CHECKPOINT_RESTORE backport, BOE DVT2 panel enablement, RT8555/LP8556/BLPWM brightness fix, USB MTP OS Descriptors, 0%-CPU fingerprint standby storm guard, Hi1103 Wi-Fi sleep fix, offline charger fix, and SELinux policy updates."
+            --title "LineageOS 24 Schumann (SCM-W09) Patched Firmware (#${GITHUB_RUN_NUMBER} - ${BUILD_MODE})" \
+            --notes "Mode: ${BUILD_MODE} | Built from official Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT (no Mate 20 X everest drivers, no uniLoader): includes CAP_CHECKPOINT_RESTORE backport, dynamic BOE DVT2 / INX panel sync, RT8555/LP8556/BLPWM brightness fix, USB MTP OS Descriptors, 0%-CPU fingerprint standby storm guard, Hi1103 Wi-Fi sleep fix, and offline charger fix."
