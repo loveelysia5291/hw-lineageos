@@ -24,6 +24,15 @@ if [[ -z "${ORIG_ZIP}" || -z "${NEW_KERNEL_IMG}" || -z "${OUT_ZIP}" ]]; then
     exit 1
 fi
 
+if [[ "$(basename "${NEW_KERNEL_IMG}")" == *"permissive"* ]]; then
+    export KERNEL_SELINUX_MODE="permissive"
+elif [[ "$(basename "${NEW_KERNEL_IMG}")" == *"enforcing"* ]]; then
+    export KERNEL_SELINUX_MODE="enforcing"
+else
+    export KERNEL_SELINUX_MODE="${KERNEL_SELINUX_MODE:-permissive}"
+fi
+echo "[info] Repack SELinux mode: ${KERNEL_SELINUX_MODE}"
+
 mkdir -p "$(dirname "${OUT_ZIP}")"
 OUT_DIR="$(cd "$(dirname "${OUT_ZIP}")" && pwd)"
 OUT_ZIP_ABS="${OUT_DIR}/$(basename "${OUT_ZIP}")"
@@ -78,8 +87,9 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
         "${WORK}/vendor_fixed.img"
     rm -f "${WORK}/vendor_raw.img"
 
-    # If odm.new.dat.br is present, recompile /odm/etc/selinux/precompiled_sepolicy with secilc!
-    if [[ -f "${WORK}/rom/odm.new.dat.br" && -f "${WORK}/rom/odm.transfer.list" ]]; then
+    # Only recompile /odm/etc/selinux/precompiled_sepolicy in Enforcing mode;
+    # in Permissive mode, keep stock odm.new.dat.br untouched (100% identical to proven booting baseline).
+    if [[ "${KERNEL_SELINUX_MODE}" == "enforcing" && -f "${WORK}/rom/odm.new.dat.br" && -f "${WORK}/rom/odm.transfer.list" ]]; then
         echo "==> [4/6] Recompiling /odm/etc/selinux/precompiled_sepolicy via secilc (strict neverallow check)"
         brotli -d "${WORK}/rom/odm.new.dat.br" -o "${WORK}/odm.new.dat"
         python3 "${SCRIPT_DIR}/sdat_tool.py" sdat2img \

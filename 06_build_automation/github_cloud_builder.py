@@ -315,16 +315,16 @@ def main() -> int:
     ).strip().strip('"')
 
     print("\n4. Select Build Mode:")
-    print("   [1] boot_only           — Compile standalone Enforcing kernel_schumann_enforcing.img ONLY (fast ~6 min)")
-    print("   [2] full_rom_enforcing  — Compile Enforcing kernel + OTA-signed full ROM .zip (~15 min)")
-    print("   [3] full_rom_permissive — Compile Permissive kernel + OTA-signed full ROM .zip (~15 min)")
+    print("   [1] boot_only           — Compile standalone Permissive kernel_schumann_permissive.img ONLY (fast ~6 min)")
+    print("   [2] full_rom_permissive — Compile Permissive kernel + OTA-signed full ROM .zip (~14 min, recommended default)")
+    print("   [3] full_rom_enforcing  — Compile Enforcing kernel + OTA-signed full ROM .zip (~17 min, experimental)")
     mode_ans = input("   Enter choice [1/2/3, default: 2]: ").strip()
     if mode_ans in ("1", "boot_only", "boot"):
         build_mode = "boot_only"
-    elif mode_ans in ("3", "full_rom_permissive", "permissive"):
-        build_mode = "full_rom_permissive"
-    else:
+    elif mode_ans in ("3", "full_rom_enforcing", "enforcing"):
         build_mode = "full_rom_enforcing"
+    else:
+        build_mode = "full_rom_permissive"
 
     branch = upload_all_files(owner_repo, token)
 

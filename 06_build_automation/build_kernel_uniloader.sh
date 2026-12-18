@@ -136,7 +136,7 @@ fi
 echo "[info] Verified embedded SCM_W09_VA .builtin_custom_dtb inside Image ($(stat -c%s "${KOUT}/arch/arm64/boot/Image.gz") bytes gzipped)"
 
 echo "==> [5/5] Packing flashable Schumann kernel image into ${OUT_DIR}"
-KERNEL_SELINUX_MODE="${KERNEL_SELINUX_MODE:-enforcing}"
+KERNEL_SELINUX_MODE="${KERNEL_SELINUX_MODE:-permissive}"
 TARGET_KERNEL_IMG="${OUT_DIR}/kernel_schumann_${KERNEL_SELINUX_MODE}.img"
 
 python3 "${SCRIPT_DIR}/kernel_img_tool.py" repack \

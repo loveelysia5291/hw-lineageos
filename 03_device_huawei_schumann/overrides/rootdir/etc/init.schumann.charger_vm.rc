@@ -5,12 +5,6 @@
 # CPU thrashing while preventing 600+ ms ION direct-reclaim stalls) and offline
 # charger DDR devfreq power-save initialization.
 
-on post-fs
-    # Label ext4 partitions mounted without read-only context= in fstab.kirin980
-    restorecon_recursive /splash2
-    restorecon_recursive /sec_storage
-    restorecon_recursive /mnt/hisee_fs
-
 on post-fs-data
     # ~38 MiB order-0 free buffer headroom without waking kswapd excessively
     write /proc/sys/vm/min_free_kbytes 16384

@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "編譯選項：boot_only = 單獨編譯 boot (~6分鐘) | full_rom_enforcing = 完整強制模式 ROM 全包 | full_rom_permissive = 完整寬容模式 ROM 全包"
+        description: "編譯選項：full_rom_permissive = 完整寬容模式 ROM 全包（推薦預設） | boot_only = 單獨編譯寬容 boot (~6分鐘) | full_rom_enforcing = 完整強制模式 ROM 全包（實驗性）"
         required: true
         type: choice
-        default: "full_rom_enforcing"
+        default: "full_rom_permissive"
         options:
+          - "full_rom_permissive"
           - "boot_only"
           - "full_rom_enforcing"
-          - "full_rom_permissive"
       rom_or_kernel_url:
         description: "選填：原版 ROM .zip 或 boot.img 下載網址（留空則自動使用 Repo Secret 或現有 Release 模板）"
         required: false
@@ -121,33 +121,35 @@ jobs:
 
       - name: Compile patched Huawei-Dev/android_kernel_huawei_kirin980 (android@17) Image.gz
         env:
-          BUILD_MODE: ${{ github.event.inputs.build_mode || 'full_rom_enforcing' }}
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'full_rom_permissive' }}
         run: |
           chmod +x 06_build_automation/build_kernel_uniloader.sh
-          if [[ "${BUILD_MODE}" == "full_rom_permissive" ]]; then
-            export KERNEL_SELINUX_MODE="permissive"
-          else
+          if [[ "${BUILD_MODE}" == "full_rom_enforcing" ]]; then
             export KERNEL_SELINUX_MODE="enforcing"
+          else
+            export KERNEL_SELINUX_MODE="permissive"
           fi
           ./06_build_automation/build_kernel_uniloader.sh "${{ steps.source.outputs.source_path }}"
 
-      - name: Repack & OTA-sign full flashable ROM .zip (secilc-verified vendor/odm)
+      - name: Repack & OTA-sign full flashable ROM .zip
         if: ${{ startsWith(github.event.inputs.build_mode, 'full_rom') }}
         env:
           BUILD_MODE: ${{ github.event.inputs.build_mode }}
         run: |
           SRC="${{ steps.source.outputs.source_path }}"
           if unzip -tq "${SRC}" >/dev/null 2>&1; then
-            if [[ "${BUILD_MODE}" == "full_rom_permissive" ]]; then
-              TARGET_KERNEL="out/kernel_schumann_permissive.img"
-              TARGET_ZIP="out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip"
-            else
+            if [[ "${BUILD_MODE}" == "full_rom_enforcing" ]]; then
+              SELINUX_MODE="enforcing"
               TARGET_KERNEL="out/kernel_schumann_enforcing.img"
               TARGET_ZIP="out/lineage-24.0-schumann-ENFORCING-FIXED.zip"
+            else
+              SELINUX_MODE="permissive"
+              TARGET_KERNEL="out/kernel_schumann_permissive.img"
+              TARGET_ZIP="out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip"
             fi
-            echo "Full ROM .zip detected — patching vendor/odm SELinux policy (secilc-verified), injecting dual-cert recovery otacerts, and signing ${TARGET_ZIP}..."
+            echo "Full ROM .zip detected (SELinux=${SELINUX_MODE}) — patching vendor, injecting dual-cert recovery otacerts, and signing ${TARGET_ZIP}..."
             chmod +x 06_build_automation/patch_vendor_image.sh 06_build_automation/repack_full_rom_zip.sh
-            sudo ./06_build_automation/repack_full_rom_zip.sh \
+            sudo KERNEL_SELINUX_MODE="${SELINUX_MODE}" ./06_build_automation/repack_full_rom_zip.sh \
               "${SRC}" \
               "${TARGET_KERNEL}" \
               "${TARGET_ZIP}"
@@ -181,8 +183,13 @@ jobs:
             out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip; do
             [[ -f "${f}" ]] && ASSETS+=("${f}")
           done
+          if [[ "${BUILD_MODE}" == "full_rom_enforcing" ]]; then
+            MODE_LABEL="Enforcing"
+          else
+            MODE_LABEL="Permissive"
+          fi
           gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --cleanup-tag --yes 2>/dev/null || true
           gh release create "${TAG}" "${ASSETS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "LineageOS 24 Schumann (SCM-W09) Signed Enforcing Firmware (#${GITHUB_RUN_NUMBER} - ${BUILD_MODE})" \
-            --notes "Mode: ${BUILD_MODE} | Whole-file PKCS#7 OTA-signed LineageOS 24 ROM + Enforcing kernel_schumann_enforcing.img built from Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT + secilc neverallow-verified SELinux Enforcing vendor/odm policy, Hi1103 WoWLAN screen-off keep-alive + ARP offload, stock chargereboot offline charging animation with minui backlight, BOE DVT2 / INX DTO sync, factory 3D GMP color calibration, 3-500 nits 0-10% smooth exponential brightness curve, CAP_CHECKPOINT_RESTORE, and 0%-CPU fingerprint standby guard."
+            --title "LineageOS 24 Schumann (SCM-W09) Signed ${MODE_LABEL} Firmware (#${GITHUB_RUN_NUMBER} - ${BUILD_MODE})" \
+            --notes "Mode: ${BUILD_MODE} (${MODE_LABEL}) | Whole-file PKCS#7 OTA-signed LineageOS 24 ROM + kernel_schumann_${MODE_LABEL,,}.img built from Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT, Hi1103 WoWLAN screen-off keep-alive + ARP offload, stock chargereboot offline charging animation with minui backlight, BOE DVT2 / INX DTO sync, factory 3D GMP color calibration, 3-500 nits 0-10% smooth exponential brightness curve (0.00000000-1.00000000 DisplayDeviceConfig compliant), CAP_CHECKPOINT_RESTORE, and 0%-CPU fingerprint standby guard."

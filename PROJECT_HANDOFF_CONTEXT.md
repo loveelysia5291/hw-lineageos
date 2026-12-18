@@ -24,7 +24,7 @@
 
 ```text
 請先完整閱讀專案根目錄下的 PROJECT_HANDOFF_CONTEXT.md 與 README.md，掌握這台 Huawei MediaPad M6 10.8 (SCM-W09 / schumann，工程版 BOE DVT2 螢幕) 的 LineageOS 24 (Android 17) 核心樹、SELinux Enforcing 預編譯策略、OTA PKCS#7 雙憑證簽名與 GitHub Actions 雲端編譯架構。
-請嚴格遵守 PROJECT_HANDOFF_CONTEXT.md 第七節的所有約束（包含全檔 LF 換行符、維持 secilc 3.8+ neverallow 零違規、不使用 uniLoader、沿用現有 OTA 簽名金鑰、以及打包只輸出 kernel_schumann_enforcing.img 與已簽名完整包 lineage-24.0-schumann-ENFORCING-FIXED.zip）。閱讀完畢後告訴我你已準備好接手。
+請嚴格遵守 PROJECT_HANDOFF_CONTEXT.md 第七節的所有約束（包含全檔 LF 換行符、預設採用 SELinux Permissive 寬容模式以相容 Linux 4.14 gpu_bpf_compat 與 hisi_nve、不使用 uniLoader、沿用現有 OTA 簽名金鑰、以及打包預設只輸出 kernel_schumann_permissive.img 與已簽名完整包 lineage-24.0-schumann-PERMISSIVE-FIXED.zip）。閱讀完畢後告訴我你已準備好接手。
 ```
 
 ---
@@ -168,7 +168,7 @@
 
 ## 七、開發約束與防踩坑守則（後續開發與 AI 必讀）
 
-1. **精簡產出原則**：打包與 GitHub Release **只生成並上傳兩個檔案**——`kernel_schumann_enforcing.img`（強制模式核心）與 `lineage-24.0-schumann-ENFORCING-FIXED.zip`（已簽名強制模式完整包），不要再額外輸出寬容核心、`boot_*.img` 副本、`vendor_fixed.img`、`odm_fixed.img` 或 `SHA256SUMS.txt`。
+1. **預設採用 SELinux Permissive（寬容模式）與精簡雙檔產出**：由於原版 `Huawei-Dev` Android 17 基底 ROM 運行於 Linux 4.14 + EMUI 9.1 vendor blobs，Android 17 `system` 分割區的硬性 `neverallow` 禁止 `vendor_init` 寫入 `/sys/module/hisi_nve/parameters/nve`（導致 `wait /dev/nve0` 卡在第一屏）並禁止 `/vendor/bin/gpu_bpf_compat` 寫入 `/sys/fs/bpf/map_gpuMem_gpu_mem_total_map`，在不重編整個 AOSP `system` 的前提下必須採用寬容模式（`full_rom_permissive`）。打包與 GitHub Release 預設**只生成並上傳兩個檔案**——`kernel_schumann_permissive.img` 與 `lineage-24.0-schumann-PERMISSIVE-FIXED.zip`，不額外輸出 `boot_*.img` 副本、`vendor_fixed.img`、`odm_fixed.img` 或 `SHA256SUMS.txt`。
 2. **嚴禁加回 `uniLoader`**：`SCM-W09` 4 GB RAM + BOE DVT2 面板包上 `uniLoader` 會觸發 `-FDT_ERR_BADSTATE` `HANG()` 不開機，必須維持原生 `Image.gz` + `.builtin_custom_dtb`。
 3. **強制模式必須同步重編 `/odm/etc/selinux/precompiled_sepolicy`**：任何新增的 SELinux 規則除了寫進 `patch_vendor_selinux_cil.py`，都必須經過 `compile_split_sepolicy.py` 以 `secilc`（3.8+）驗證 0 `neverallow` 衝突並更新 `odm` 預編譯策略，否則開機不會生效。
 4. **沿用同一組 OTA 簽名金鑰**：請勿隨意重新生成或更換 `06_build_automation/keys/lineage_schumann_ota.key.pem` 與 `.x509.pem`，保持同一把金鑰才能讓已刷入雙憑證 Recovery 的平板後續無限次免警告直刷升級。
