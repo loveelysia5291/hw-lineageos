@@ -50,7 +50,7 @@ def build_enforcing_cil(vers: str, existing_cil: str) -> str:
     CREATE_SOCK = "(ioctl read write create getattr setattr lock append map unlink link rename open watch watch_reads)"
     STREAM_SOCK_PERMS = "(ioctl read write create getattr setattr lock append map bind connect listen accept getopt setopt shutdown connectto)"
     DGRAM_SOCK_PERMS = "(ioctl read write create getattr setattr lock append map bind connect getopt setopt shutdown sendto)"
-    NETLINK_SOCK_PERMS = "(ioctl read write create getattr setattr lock append map bind connect getopt setopt shutdown)"
+    NETLINK_SOCK_PERMS = "(read write create getattr setattr lock append map bind connect getopt setopt shutdown)"
 
     lines = [
         BEGIN_MARKER,
@@ -320,7 +320,7 @@ def build_enforcing_cil(vers: str, existing_cil: str) -> str:
         f"(allow hi110x_daemon self (udp_socket {NETLINK_SOCK_PERMS}))",
         f"(allow hi110x_daemon self (netlink_socket {NETLINK_SOCK_PERMS}))",
         f"(allow hi110x_daemon self (netlink_generic_socket {NETLINK_SOCK_PERMS}))",
-        f"(allow hi110x_daemon self (netlink_route_socket (ioctl read write create getattr setattr lock append map bind connect getopt setopt shutdown nlmsg_read nlmsg_write)))",
+        f"(allow hi110x_daemon self (netlink_route_socket (read write create getattr setattr lock append map bind connect getopt setopt shutdown nlmsg_read nlmsg_write)))",
         f"(allow hi110x_daemon property_socket{v} (sock_file (write)))",
         f"(allow hi110x_daemon init{v} (unix_stream_socket (connectto)))",
         "(allow hi110x_daemon vendor_hisi_prop (property_service (set)))",
