@@ -279,7 +279,7 @@ def trigger_workflow(owner_repo: str, token: str, branch: str, rom_url: str, bui
     print("\n==================================================================")
     print("SUCCESS! Cloud firmware build has started on GitHub Actions!")
     print(f"  Watch live progress: https://github.com/{owner_repo}/actions")
-    print("  Download finished boot_schumann_permissive.img / FIXED .zip:")
+    print("  Download finished kernel_schumann_enforcing.img / signed FIXED .zip:")
     print(f"                       https://github.com/{owner_repo}/releases")
     print("==================================================================")
 
@@ -315,9 +315,9 @@ def main() -> int:
     ).strip().strip('"')
 
     print("\n4. Select Build Mode:")
-    print("   [1] boot_only           — Compile standalone boot.img / kernel.img ONLY (fast ~6 min)")
-    print("   [2] full_rom_enforcing  — Compile Enforcing full ROM .zip + vendor_fixed.img + secilc odm_fixed.img (~15 min)")
-    print("   [3] full_rom_permissive — Compile Permissive full ROM .zip + vendor_fixed.img + odm_fixed.img (~15 min)")
+    print("   [1] boot_only           — Compile standalone Enforcing kernel_schumann_enforcing.img ONLY (fast ~6 min)")
+    print("   [2] full_rom_enforcing  — Compile Enforcing kernel + OTA-signed full ROM .zip (~15 min)")
+    print("   [3] full_rom_permissive — Compile Permissive kernel + OTA-signed full ROM .zip (~15 min)")
     mode_ans = input("   Enter choice [1/2/3, default: 2]: ").strip()
     if mode_ans in ("1", "boot_only", "boot"):
         build_mode = "boot_only"

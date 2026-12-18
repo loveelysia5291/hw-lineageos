@@ -241,9 +241,9 @@ def main() -> int:
 
     print("\n[OK] 程式碼與核心修補已成功推送到 GitHub！\n")
     print("[步驟 2/2] 請選擇雲端編譯模式 (Build Mode):")
-    print("  [1] boot_only           — 單獨編譯 boot.img / kernel.img (約 6 分鐘，同時輸出 enforcing 與 permissive)")
-    print("  [2] full_rom_enforcing  — 編譯完整 SELinux 強制模式全包 (.zip + vendor_fixed.img + odm_fixed.img，經 secilc 驗證)")
-    print("  [3] full_rom_permissive — 編譯完整 SELinux 寬容模式全包 (.zip + vendor_fixed.img + odm_fixed.img，除錯備援)")
+    print("  [1] boot_only           — 單獨編譯強制模式 kernel_schumann_enforcing.img (約 6 分鐘)")
+    print("  [2] full_rom_enforcing  — 編譯強制模式 kernel + 完整 OTA 簽名 ROM 全包 (.zip，經 secilc 驗證)")
+    print("  [3] full_rom_permissive — 編譯寬容模式 kernel + 完整 OTA 簽名 ROM 全包 (.zip，除錯備援)")
     print("  [4] 僅推送程式碼，稍後自行到 GitHub 網頁點選 Run workflow")
 
     choice = input("\n請輸入選項 [1/2/3/4，直接按 Enter 預設為 2 (完整強制模式全包)]: ").strip()

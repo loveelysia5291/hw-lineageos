@@ -3,11 +3,10 @@
 #
 # Automated Linux / WSL2 / CI build script for Huawei MediaPad M6 10.8 (SCM-W09 / schumann)
 # Compiles:
-#   1. Huawei-Dev/android_kernel_huawei_kirin980 (branch android@17) + patches 0001..0008
+#   1. Huawei-Dev/android_kernel_huawei_kirin980 (branch android@17) + patches 0001..0009
 #   2. Built-in SCM_W09_VA FDT (arch/arm64/boot/dts/hisilicon/scm_w09_va.dts -> .builtin_custom_dtb)
 #   3. Direct arch/arm64/boot/Image.gz (NO uniLoader — matches Huawei-Dev Schumann architecture)
-#   4. Flashable boot_schumann_permissive.img / boot_schumann_enforcing.img
-#      (and kernel_schumann_*.img aliases) preserving original ramdisk + AVB0/AVBf footer.
+#   4. Flashable kernel_schumann_enforcing.img preserving original ramdisk + AVB0/AVBf footer.
 
 set -euo pipefail
 
@@ -136,32 +135,14 @@ if ! grep -aq "SCM_W09_VA" "${KOUT}/arch/arm64/boot/Image"; then
 fi
 echo "[info] Verified embedded SCM_W09_VA .builtin_custom_dtb inside Image ($(stat -c%s "${KOUT}/arch/arm64/boot/Image.gz") bytes gzipped)"
 
-echo "==> [5/5] Packing flashable Schumann boot/kernel images into ${OUT_DIR}"
-cp -f "${KOUT}/arch/arm64/boot/Image.gz" "${OUT_DIR}/Image.gz"
+echo "==> [5/5] Packing flashable Schumann kernel image into ${OUT_DIR}"
+KERNEL_SELINUX_MODE="${KERNEL_SELINUX_MODE:-enforcing}"
+TARGET_KERNEL_IMG="${OUT_DIR}/kernel_schumann_${KERNEL_SELINUX_MODE}.img"
 
 python3 "${SCRIPT_DIR}/kernel_img_tool.py" repack \
     --kernel "${KOUT}/arch/arm64/boot/Image.gz" \
-    --selinux permissive \
+    --selinux "${KERNEL_SELINUX_MODE}" \
     "${TEMPLATE_ARGS[@]}" \
-    --output "${OUT_DIR}/boot_schumann_permissive.img"
+    --output "${TARGET_KERNEL_IMG}"
 
-python3 "${SCRIPT_DIR}/kernel_img_tool.py" repack \
-    --kernel "${KOUT}/arch/arm64/boot/Image.gz" \
-    --selinux enforcing \
-    "${TEMPLATE_ARGS[@]}" \
-    --output "${OUT_DIR}/boot_schumann_enforcing.img"
-
-cp -f "${OUT_DIR}/boot_schumann_permissive.img" "${OUT_DIR}/kernel_schumann_permissive.img"
-cp -f "${OUT_DIR}/boot_schumann_enforcing.img" "${OUT_DIR}/kernel_schumann_enforcing.img"
-
-(
-    cd "${OUT_DIR}"
-    sha256sum \
-        boot_schumann_permissive.img \
-        boot_schumann_enforcing.img \
-        kernel_schumann_permissive.img \
-        kernel_schumann_enforcing.img \
-        | tee SHA256SUMS.txt
-)
-
-echo "BUILD COMPLETE: ${OUT_DIR}/boot_schumann_permissive.img & ${OUT_DIR}/boot_schumann_enforcing.img"
+echo "BUILD COMPLETE: ${TARGET_KERNEL_IMG} ($(stat -c%s "${TARGET_KERNEL_IMG}") bytes)"

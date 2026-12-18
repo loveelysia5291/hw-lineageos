@@ -75,7 +75,7 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
 
     bash "${SCRIPT_DIR}/patch_vendor_image.sh" \
         "${WORK}/vendor_raw.img" \
-        "${OUT_DIR}/vendor_fixed.img"
+        "${WORK}/vendor_fixed.img"
     rm -f "${WORK}/vendor_raw.img"
 
     # If odm.new.dat.br is present, recompile /odm/etc/selinux/precompiled_sepolicy with secilc!
@@ -85,35 +85,35 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
         python3 "${SCRIPT_DIR}/sdat_tool.py" sdat2img \
             "${WORK}/rom/odm.transfer.list" \
             "${WORK}/odm.new.dat" \
-            "${OUT_DIR}/odm_fixed.img"
+            "${WORK}/odm_fixed.img"
         rm -f "${WORK}/odm.new.dat"
 
-        e2fsck -yf "${OUT_DIR}/odm_fixed.img" || true
-        if tune2fs -l "${OUT_DIR}/odm_fixed.img" 2>/dev/null | grep -Eq "Filesystem features:.*\bread-only\b"; then
-            tune2fs -O ^read-only "${OUT_DIR}/odm_fixed.img" || true
+        e2fsck -yf "${WORK}/odm_fixed.img" || true
+        if tune2fs -l "${WORK}/odm_fixed.img" 2>/dev/null | grep -Eq "Filesystem features:.*\bread-only\b"; then
+            tune2fs -O ^read-only "${WORK}/odm_fixed.img" || true
         fi
-        if tune2fs -l "${OUT_DIR}/odm_fixed.img" 2>/dev/null | grep -q "shared_blocks"; then
-            e2fsck -yf -E unshare_blocks "${OUT_DIR}/odm_fixed.img" || true
+        if tune2fs -l "${WORK}/odm_fixed.img" 2>/dev/null | grep -q "shared_blocks"; then
+            e2fsck -yf -E unshare_blocks "${WORK}/odm_fixed.img" || true
         fi
 
         MNT_VEND="${WORK}/mnt_vendor"
         MNT_ODM="${WORK}/mnt_odm"
         mkdir -p "${MNT_VEND}" "${MNT_ODM}"
-        mount -o loop,ro "${OUT_DIR}/vendor_fixed.img" "${MNT_VEND}"
-        mount -o loop,rw "${OUT_DIR}/odm_fixed.img" "${MNT_ODM}" || {
-            truncate -s +8M "${OUT_DIR}/odm_fixed.img"
-            e2fsck -yf "${OUT_DIR}/odm_fixed.img" || true
-            resize2fs "${OUT_DIR}/odm_fixed.img"
-            mount -o loop,rw "${OUT_DIR}/odm_fixed.img" "${MNT_ODM}"
+        mount -o loop,ro "${WORK}/vendor_fixed.img" "${MNT_VEND}"
+        mount -o loop,rw "${WORK}/odm_fixed.img" "${MNT_ODM}" || {
+            truncate -s +8M "${WORK}/odm_fixed.img"
+            e2fsck -yf "${WORK}/odm_fixed.img" || true
+            resize2fs "${WORK}/odm_fixed.img"
+            mount -o loop,rw "${WORK}/odm_fixed.img" "${MNT_ODM}"
         }
 
         FREE_ODM_KB="$(df -Pk "${MNT_ODM}" | awk 'NR==2 {print $4}')"
         if [[ "${FREE_ODM_KB:-0}" -lt 2048 ]]; then
             umount "${MNT_ODM}"
-            truncate -s +8M "${OUT_DIR}/odm_fixed.img"
-            e2fsck -yf "${OUT_DIR}/odm_fixed.img" || true
-            resize2fs "${OUT_DIR}/odm_fixed.img"
-            mount -o loop,rw "${OUT_DIR}/odm_fixed.img" "${MNT_ODM}"
+            truncate -s +8M "${WORK}/odm_fixed.img"
+            e2fsck -yf "${WORK}/odm_fixed.img" || true
+            resize2fs "${WORK}/odm_fixed.img"
+            mount -o loop,rw "${WORK}/odm_fixed.img" "${MNT_ODM}"
         fi
 
         # Fix relative path typo (`mkdir data/vendor/media` -> `mkdir /data/vendor/media`) in Dolby ODM .rc
@@ -144,9 +144,9 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
         MNT_ODM=""
         umount "${MNT_VEND}"
         MNT_VEND=""
-        e2fsck -yf "${OUT_DIR}/odm_fixed.img" || true
+        e2fsck -yf "${WORK}/odm_fixed.img" || true
 
-        NEW_ODM_SIZE="$(stat -c%s "${OUT_DIR}/odm_fixed.img")"
+        NEW_ODM_SIZE="$(stat -c%s "${WORK}/odm_fixed.img")"
         if [[ -f "${WORK}/rom/dynamic_partitions_op_list" ]]; then
             sed -i -E "s/^(resize[[:space:]]+odm(_[ab])?[[:space:]]+)[0-9]+/\1${NEW_ODM_SIZE}/" \
                 "${WORK}/rom/dynamic_partitions_op_list"
@@ -154,9 +154,10 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
 
         mkdir -p "${WORK}/sdat_odm"
         python3 "${SCRIPT_DIR}/sdat_tool.py" img2sdat \
-            "${OUT_DIR}/odm_fixed.img" \
+            "${WORK}/odm_fixed.img" \
             "${WORK}/sdat_odm" \
             --prefix odm
+        rm -f "${WORK}/odm_fixed.img"
         brotli -q 6 -f "${WORK}/sdat_odm/odm.new.dat" -o "${WORK}/rom/odm.new.dat.br"
         cp -f "${WORK}/sdat_odm/odm.transfer.list" "${WORK}/rom/odm.transfer.list"
         cp -f "${WORK}/sdat_odm/odm.patch.dat" "${WORK}/rom/odm.patch.dat"
@@ -164,7 +165,7 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
     fi
 
     echo "==> [5/6] Compressing patched vendor_fixed.img -> vendor.new.dat.br"
-    NEW_VENDOR_SIZE="$(stat -c%s "${OUT_DIR}/vendor_fixed.img")"
+    NEW_VENDOR_SIZE="$(stat -c%s "${WORK}/vendor_fixed.img")"
     if [[ -f "${WORK}/rom/dynamic_partitions_op_list" ]]; then
         sed -i -E "s/^(resize[[:space:]]+vendor(_[ab])?[[:space:]]+)[0-9]+/\1${NEW_VENDOR_SIZE}/" \
             "${WORK}/rom/dynamic_partitions_op_list"
@@ -172,9 +173,10 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
 
     mkdir -p "${WORK}/sdat_out"
     python3 "${SCRIPT_DIR}/sdat_tool.py" img2sdat \
-        "${OUT_DIR}/vendor_fixed.img" \
+        "${WORK}/vendor_fixed.img" \
         "${WORK}/sdat_out" \
         --prefix vendor
+    rm -f "${WORK}/vendor_fixed.img"
 
     brotli -q 6 -f "${WORK}/sdat_out/vendor.new.dat" -o "${WORK}/rom/vendor.new.dat.br"
     cp -f "${WORK}/sdat_out/vendor.transfer.list" "${WORK}/rom/vendor.transfer.list"
@@ -184,23 +186,19 @@ elif [[ -f "${WORK}/rom/vendor.img" ]]; then
     echo "==> [3/6] Patching direct vendor.img inside zip"
     bash "${SCRIPT_DIR}/patch_vendor_image.sh" \
         "${WORK}/rom/vendor.img" \
-        "${OUT_DIR}/vendor_fixed.img"
-    cp -f "${OUT_DIR}/vendor_fixed.img" "${WORK}/rom/vendor.img"
+        "${WORK}/vendor_fixed.img"
+    mv -f "${WORK}/vendor_fixed.img" "${WORK}/rom/vendor.img"
 else
     echo "[info] No vendor.new.dat.br or vendor.img found in zip; repacking with updated kernel."
 fi
 
-echo "==> [6/6] Repacking flashable ROM zip -> ${OUT_ZIP_ABS}"
+echo "==> [6/6] Preparing dual-cert recovery otacerts, repacking & whole-file OTA signing -> ${OUT_ZIP_ABS}"
+python3 "${SCRIPT_DIR}/sign_ota_zip.py" --prepare-rom-dir "${WORK}/rom"
 rm -f "${OUT_ZIP_ABS}"
 (
     cd "${WORK}/rom"
     zip -qry -1 -n .br:.new.dat:.img "${OUT_ZIP_ABS}" .
 )
+python3 "${SCRIPT_DIR}/sign_ota_zip.py" --sign-zip "${OUT_ZIP_ABS}"
 
-(
-    cd "${OUT_DIR}"
-    [[ -f "vendor_fixed.img" ]] && sha256sum "vendor_fixed.img" >> SHA256SUMS.txt
-    [[ -f "odm_fixed.img" ]] && sha256sum "odm_fixed.img" >> SHA256SUMS.txt
-    sha256sum "$(basename "${OUT_ZIP_ABS}")" >> SHA256SUMS.txt
-)
-echo "SUCCESS: Flashable fixed ROM zip created at ${OUT_ZIP_ABS}"
+echo "SUCCESS: Signed flashable fixed ROM zip created at ${OUT_ZIP_ABS}"

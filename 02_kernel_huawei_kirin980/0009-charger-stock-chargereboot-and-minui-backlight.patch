@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Fri, 18 Dec 2026 15:18:00 +0800
+Subject: [PATCH 9/9] arm64: kirin980: match stock chargereboot offline animation & light minui charger backlight
+
+1. arch/arm64/kernel/setup.c (builtin_dtb_copy_chosen_props):
+   - Match official Huawei MediaPad M6 stock charging behavior:
+     * Shutting down while USB charger is connected triggers
+       hisi_pm_system_off() -> machine_restart("chargereboot")
+       (reboot_reason=chargereboot / BR_POWEROFF_CHARGE). Force
+       androidboot.mode=charger even when Huawei's bootloader omits
+       androidboot.mode=normal, so Android init enters offline charging
+       animation mode instead of rebooting back into the full OS.
+     * Plugging in a USB charger while powered off
+       (normal_reset_type=BR_POWERON_CHARGE) strips any charger mode token
+       so the tablet boots directly into Android OS just like stock.
+2. drivers/video/fbdev/hisi/dss/hisi_fb_bl.c (hisifb_bl_workqueue_handler):
+   - Apply the same bl_default fallback used for Recovery minui whenever
+     get_pd_charge_flag() (androidboot.mode=charger) is active, because
+     CONFIG_LEDS_TRIGGER_BACKLIGHT is unset and AOSP health-service
+     --charger renders via minui FBIOBLANK/FBIOPAN_DISPLAY without writing
+     Huawei's 12-bit /sys/class/leds/lcd_backlight0/brightness directly.
+---
+diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -255,15 +255,26 @@
+ 	remove_cmdline_token(bootargs, "androidboot.swtype=factory");
+ 	remove_cmdline_token(bootargs, "setup_logctl=1");
+ 	remove_cmdline_token(bootargs, "product_phase=pre_delivery");
+-	if (strstr(bootargs, "normal_reset_type=BR_POWERON_CHARGE")) {
+-		char *mode_pos = strstr(bootargs, "androidboot.mode=normal");
+-		size_t cur_len = strlen(bootargs);
+-
+-		if (mode_pos && cur_len + 2 <= sizeof(bootargs)) {
+-			memmove(mode_pos + 24, mode_pos + 23,
+-				cur_len - (size_t)(mode_pos - bootargs) - 23 + 1);
+-			memcpy(mode_pos, "androidboot.mode=charger", 24);
+-		}
++	/*
++	 * Match official Huawei MediaPad M6 (Schumann) stock charging behavior:
++	 * 1. Shutting down while plugged in (hisi_pm_system_off -> machine_restart("chargereboot")
++	 *    -> reboot_reason=chargereboot / BR_POWEROFF_CHARGE) enters offline charging
++	 *    animation mode (androidboot.mode=charger), appending the token even when
++	 *    Huawei's bootloader omits androidboot.mode=normal.
++	 * 2. Plugging in a charger while powered off (normal_reset_type=BR_POWERON_CHARGE)
++	 *    boots directly into the full Android OS.
++	 */
++	if ((strstr(bootargs, "reboot_reason=chargereboot") ||
++	     strstr(bootargs, "normal_reset_type=chargereboot") ||
++	     strstr(bootargs, "normal_reset_type=BR_POWEROFF_CHARGE")) &&
++	    !strstr(bootargs, "enter_recovery=1") &&
++	    !strstr(bootargs, "enter_erecovery=1")) {
++		remove_cmdline_token(bootargs, "androidboot.mode=normal");
++		if (!strstr(bootargs, "androidboot.mode=charger"))
++			strlcat(bootargs, " androidboot.mode=charger",
++				sizeof(bootargs));
++	} else if (strstr(bootargs, "normal_reset_type=BR_POWERON_CHARGE")) {
++		remove_cmdline_token(bootargs, "androidboot.mode=charger");
+ 	}
+ 	ret = fdt_setprop(dst_fdt, dst_chosen, "bootargs",
+ 			  bootargs, strlen(bootargs) + 1);
+diff --git a/drivers/video/fbdev/hisi/dss/hisi_fb_bl.c b/drivers/video/fbdev/hisi/dss/hisi_fb_bl.c
+--- a/drivers/video/fbdev/hisi/dss/hisi_fb_bl.c
++++ b/drivers/video/fbdev/hisi/dss/hisi_fb_bl.c
+@@ -29,6 +29,7 @@
+ #endif
+ 
+ extern unsigned int get_boot_into_recovery_flag(void);
++extern unsigned int get_pd_charge_flag(void);
+ 
+ void hisifb_set_backlight(struct hisi_fb_data_type *hisifd, uint32_t bkl_lvl, bool enforce)
+ {
+@@ -142,7 +143,7 @@
+ 		if (hisifd->online_play_count < ONLINE_PLAY_LOG_PRINTF) {
+ 			HISI_FB_INFO("[online_play_count = %d] set bl_updated = 1.\n", hisifd->online_play_count);
+ 		}
+-		if (is_recovery_mode) {
++		if (is_recovery_mode || get_pd_charge_flag()) {
+ 			/*
+ 			*fix the bug:recovery interface app can not set backlight successfully
+ 			*if backlight not be set at recovery,driver will set default value

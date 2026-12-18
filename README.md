@@ -44,6 +44,7 @@
 - [`0004-wifi-hi1103-fix-aosp-priv-cmd-abi-and-suspend-mode.patch`](02_kernel_huawei_kirin980/0004-wifi-hi1103-fix-aosp-priv-cmd-abi-and-suspend-mode.patch)：相容 64-bit AOSP `android_wifi_priv_cmd` ABI 使 `SETSUSPENDMODE 1` / `RXFILTER` 生效，縮短待機 wakelock。
 - [`0008-wifi-hi1103-keep-wlan-connected-across-suspend.patch`](02_kernel_huawei_kirin980/0008-wifi-hi1103-keep-wlan-connected-across-suspend.patch)：修復關螢幕休眠時 Wi-Fi 自動斷線問題——為 Hi1103 `wal_linux_cfg80211.c` 補齊 `wiphy->wowlan` / `wowlan_config` 與 `suspend`/`resume` 回呼（防止 Linux `cfg80211` `wiphy_suspend()` 在進入 `PM_SUSPEND_MEM` 時強制呼叫 `cfg80211_leave_all()` 踢掉連線），同時在 `wal_linux_ioctl.c` 補齊 AOSP `SETSUSPENDMODE` 分派以啟用硬體 ARP Offload，並提供可選切換開關 `/sys/module/wifi_1103/parameters/keep_wifi_on_in_sleep`（預設 `Y` 永遠保持連線；亦可透過 `persist.vendor.wifi.keep_on_in_sleep=0/1` 切換）。
 - [`0005-video-fbdev-hisi-use-FB_ACTIVATE_NOW-default.patch`](02_kernel_huawei_kirin980/0005-video-fbdev-hisi-use-FB_ACTIVATE_NOW-default.patch)：預設 `FB_ACTIVATE_NOW` 修復 AOSP `minui` 關機充電畫面凍結。
+- [`0009-charger-stock-chargereboot-and-minui-backlight.patch`](02_kernel_huawei_kirin980/0009-charger-stock-chargereboot-and-minui-backlight.patch)：100% 還原華為平板官方充電行為——**插著充電線按關機**（`machine_restart("chargereboot")` / `BR_POWEROFF_CHARGE`）強制補上 `androidboot.mode=charger` 進入離線充電動畫，並在 `hisi_fb_bl.c` 為 `get_pd_charge_flag()` 補齊 `minui` 預設背光點亮邏輯（解決未啟用 `CONFIG_LEDS_TRIGGER_BACKLIGHT` 導致離線充電黑畫面的問題）；**完全關機狀態下插入充電線**（`BR_POWERON_CHARGE`）則直接自動開機進系統。
 
 ### 5. 完整 SELinux Enforcing（強制模式）底層權限修復與 `secilc` 預編譯策略驗證
 原作者之所以將 ROM 維持在寬容模式（Permissive），是因為原版 `vendor` 與 `odm` 分區存在以下 5 大底層 SELinux 缺陷，若僅修改核心 `cmdline` 為強制模式會直接炸機或導致硬體失效：
@@ -61,8 +62,8 @@
 直接雙擊執行 [`git_push_and_build.bat`](git_push_and_build.bat)：
 1. 若尚未登入，會自動彈出官方 GitHub 登入視窗，登入後自動推送至 `https://github.com/loveelysia5291/hw-lineageos`。
 2. 推送後可選擇 3 種雲端編譯模式：
-   - **`[1] boot_only`（單獨編譯 `boot` 核心映像，約 6 分鐘）**：快速產出 `boot_schumann_enforcing.img` 與 `boot_schumann_permissive.img`。
-   - **`[2] full_rom_enforcing`（推薦：完整 SELinux 強制模式全包，約 15 分鐘）**：產出 `lineage-24.0-schumann-ENFORCING-FIXED.zip`、`vendor_fixed.img`、`odm_fixed.img`（含 `secilc` 驗證預編譯策略）與雙版本 `boot.img`。
+   - **`[1] boot_only`（單獨編譯 `kernel` 核心映像，約 6 分鐘）**：快速產出 `kernel_schumann_enforcing.img`。
+   - **`[2] full_rom_enforcing`（推薦：完整 SELinux 強制模式全包 + OTA 整包校驗簽名，約 15 分鐘）**：僅精簡產出 **`kernel_schumann_enforcing.img`** 與通過 PKCS#7 整包簽名驗證的 **`lineage-24.0-schumann-ENFORCING-FIXED.zip`**（並自動將簽名憑證寫入 `recovery.img` 的 `otacerts.zip` 與 `recovery_ramdisk`，消除 Lineage Recovery 刷機簽名警告）。
    - **`[3] full_rom_permissive`（完整寬容模式全包，約 15 分鐘）**：同樣包含完整 `vendor` / `odm` 權限修復，內置寬容模式 `boot_schumann_permissive.img` 供除錯對照。
 
 ### 2. 刷入說明（重要）
@@ -83,7 +84,7 @@
 ## 四、目錄結構
 
 - [`01_system_zygote/`](01_system_zygote/) — 可選的 Android 17 Rust `zygote` 靜默防護修補
-- [`02_kernel_huawei_kirin980/`](02_kernel_huawei_kirin980/) — `Huawei-Dev/android_kernel_huawei_kirin980` (`android@17`) 8 個零偏移核心修補 (`0001`..`0008`)
+- [`02_kernel_huawei_kirin980/`](02_kernel_huawei_kirin980/) — `Huawei-Dev/android_kernel_huawei_kirin980` (`android@17`) 9 個零偏移核心修補 (`0001`..`0009`)
 - [`03_device_huawei_schumann/`](03_device_huawei_schumann/) — `device/huawei/schumann` (`kirin980`) 配置覆寫與 `hi3660` 參考 patch
 - [`04_sepolicy/`](04_sepolicy/) — 通過 AOSP `neverallow` 檢查的完整 SELinux Enforcing 策略集
 - [`06_build_automation/`](06_build_automation/) — 跨平台 `kernel_img_tool.py`、`build_kernel_uniloader.sh`、`patch_vendor_image.sh`、`repack_full_rom_zip.sh`、`github_cloud_builder.py`

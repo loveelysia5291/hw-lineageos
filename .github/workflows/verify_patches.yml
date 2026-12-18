@@ -26,7 +26,7 @@ jobs:
 
       - name: Validate shell scripts, Python tools, modern secilc 3.8+ build & LF line endings
         run: |
-          for f in 06_build_automation/*.sh 06_build_automation/*.py 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 03_device_huawei_schumann/overrides/displayconfig/*.xml 04_sepolicy/vendor/file_contexts; do
+          for f in 06_build_automation/*.sh 06_build_automation/*.py 06_build_automation/keys/*.pem 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 03_device_huawei_schumann/overrides/displayconfig/*.xml 04_sepolicy/vendor/file_contexts; do
             if grep -q $'\r' "${f}"; then
               echo "::error::CRLF detected in ${f}"
               exit 1
@@ -40,7 +40,9 @@ jobs:
             06_build_automation/kernel_img_tool.py \
             06_build_automation/mega_dl.py \
             06_build_automation/patch_vendor_selinux_cil.py \
-            06_build_automation/sdat_tool.py
+            06_build_automation/sdat_tool.py \
+            06_build_automation/sign_ota_zip.py
+          python3 -c 'import os, shutil, sys, tempfile, zipfile; sys.path.insert(0, "06_build_automation"); import sign_ota_zip as s; d = tempfile.mkdtemp(); zp = os.path.join(d, "t.zip"); zf = zipfile.ZipFile(zp, "w"); zf.writestr("a.txt", "ok"); zf.close(); s.sign_whole_ota_zip(zp, s.DEFAULT_CERT, s.DEFAULT_KEY); shutil.rmtree(d)'
           python3 -c 'import shutil, sys, tempfile; sys.path.insert(0, "06_build_automation"); from compile_split_sepolicy import ensure_modern_secilc; d = tempfile.mkdtemp(); s = ensure_modern_secilc(d); print("Verified modern secilc:", s); shutil.rmtree(d)'
 
       - name: Verify Huawei-Dev/android_kernel_huawei_kirin980 (android@17) patches & SCM_W09 DTB

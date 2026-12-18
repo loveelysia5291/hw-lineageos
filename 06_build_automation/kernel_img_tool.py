@@ -71,7 +71,7 @@ def extract_unsigned_avb(raw: bytes, end_off: int):
     if (
         f_magic != b"AVBf"
         or orig_img_sz != end_off
-        or vbmeta_off != end_off
+        or vbmeta_off not in (end_off, align_up(end_off, 4096))
         or vbmeta_sz < 256
         or vbmeta_sz > 65536
         or vbmeta_off + vbmeta_sz + 64 > len(raw)
@@ -95,7 +95,8 @@ def extract_unsigned_avb(raw: bytes, end_off: int):
 
 def rebuild_unsigned_avb(boot_body: bytes, total_image_size: int, avb_blk_orig: bytes, avb_footer_orig: bytes):
     new_end = len(boot_body)
-    if new_end + len(avb_blk_orig) + 64 > total_image_size:
+    new_vbm_off = align_up(new_end, 4096)
+    if new_vbm_off + len(avb_blk_orig) + 64 > total_image_size:
         print(
             f"[warn] New boot payload ({new_end} bytes) exceeds template AVB image size "
             f"({total_image_size} bytes); writing raw boot image without AVB footer."
@@ -140,11 +141,11 @@ def rebuild_unsigned_avb(boot_body: bytes, total_image_size: int, avb_blk_orig: 
         return None
 
     avbf = bytearray(avb_footer_orig)
-    struct.pack_into(">QQQ", avbf, 12, new_end, new_end, len(avb_blk))
+    struct.pack_into(">QQQ", avbf, 12, new_end, new_vbm_off, len(avb_blk))
 
     out_img = bytearray(total_image_size)
     out_img[:new_end] = boot_body
-    out_img[new_end : new_end + len(avb_blk)] = avb_blk
+    out_img[new_vbm_off : new_vbm_off + len(avb_blk)] = avb_blk
     out_img[-64:] = avbf
     return bytes(out_img)
 

@@ -60,20 +60,18 @@ jobs:
           DEST="${RUNNER_TEMP}/input/source.bin"
 
           # In boot_only mode, if no explicit URL override was given and a previous Release already has
-          # boot_schumann_permissive.img (25 MB), prefer that fast 25 MB download over a 1.6 GB full ROM download!
+          # kernel_schumann_enforcing.img (25 MB), prefer that fast 25 MB download over a 1.6 GB full ROM download!
           if [[ -z "${{ github.event.inputs.rom_or_kernel_url }}" && "${BUILD_MODE}" == "boot_only" ]]; then
             PREV_TAG="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 10 --json tagName --jq '[.[].tagName | select(startswith("schumann-fixed-run"))][0] // empty' 2>/dev/null || true)"
             if [[ -n "${PREV_TAG}" ]]; then
-              echo "Fast boot_only mode — fetching 25 MB boot ramdisk/header template from Release '${PREV_TAG}'..."
-              if gh release download "${PREV_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "boot_schumann_permissive.img" --dir "${RUNNER_TEMP}/input" 2>/dev/null && [[ -f "${RUNNER_TEMP}/input/boot_schumann_permissive.img" ]]; then
-                echo "source_path=${RUNNER_TEMP}/input/boot_schumann_permissive.img" >> "${GITHUB_OUTPUT}"
-                ls -lh "${RUNNER_TEMP}/input"
-                exit 0
-              elif gh release download "${PREV_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "kernel_schumann_permissive.img" --dir "${RUNNER_TEMP}/input" 2>/dev/null && [[ -f "${RUNNER_TEMP}/input/kernel_schumann_permissive.img" ]]; then
-                echo "source_path=${RUNNER_TEMP}/input/kernel_schumann_permissive.img" >> "${GITHUB_OUTPUT}"
-                ls -lh "${RUNNER_TEMP}/input"
-                exit 0
-              fi
+              echo "Fast boot_only mode — fetching 25 MB kernel ramdisk/header template from Release '${PREV_TAG}'..."
+              for pat in "kernel_schumann_enforcing.img" "boot_schumann_enforcing.img" "kernel_schumann_permissive.img" "boot_schumann_permissive.img"; do
+                if gh release download "${PREV_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "${pat}" --dir "${RUNNER_TEMP}/input" 2>/dev/null && [[ -f "${RUNNER_TEMP}/input/${pat}" ]]; then
+                  echo "source_path=${RUNNER_TEMP}/input/${pat}" >> "${GITHUB_OUTPUT}"
+                  ls -lh "${RUNNER_TEMP}/input"
+                  exit 0
+                fi
+              done
             fi
           fi
 
@@ -103,8 +101,8 @@ jobs:
             echo "source_path=${FOUND}" >> "${GITHUB_OUTPUT}"
           elif PREV_TAG="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 10 --json tagName --jq '[.[].tagName | select(startswith("schumann-fixed-run"))][0] // empty' 2>/dev/null)" && [[ -n "${PREV_TAG}" ]]; then
             echo "Using ramdisk & boot header template from previous Release '${PREV_TAG}'..."
-            gh release download "${PREV_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "*schumann_permissive.img" --dir "${RUNNER_TEMP}/input"
-            FOUND="$(find "${RUNNER_TEMP}/input" -maxdepth 1 -type f -name "*schumann_permissive.img" | head -n 1)"
+            gh release download "${PREV_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "kernel_schumann_*.img" --dir "${RUNNER_TEMP}/input"
+            FOUND="$(find "${RUNNER_TEMP}/input" -maxdepth 1 -type f -name "kernel_schumann_*.img" | head -n 1)"
             if [[ -z "${FOUND}" ]]; then
               echo "::error::Could not locate boot template in '${PREV_TAG}'."
               exit 1
@@ -122,11 +120,18 @@ jobs:
           ls -lh "${RUNNER_TEMP}/input" || true
 
       - name: Compile patched Huawei-Dev/android_kernel_huawei_kirin980 (android@17) Image.gz
+        env:
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'full_rom_enforcing' }}
         run: |
           chmod +x 06_build_automation/build_kernel_uniloader.sh
+          if [[ "${BUILD_MODE}" == "full_rom_permissive" ]]; then
+            export KERNEL_SELINUX_MODE="permissive"
+          else
+            export KERNEL_SELINUX_MODE="enforcing"
+          fi
           ./06_build_automation/build_kernel_uniloader.sh "${{ steps.source.outputs.source_path }}"
 
-      - name: Repack full flashable ROM .zip, vendor_fixed.img & secilc-verified odm_fixed.img
+      - name: Repack & OTA-sign full flashable ROM .zip (secilc-verified vendor/odm)
         if: ${{ startsWith(github.event.inputs.build_mode, 'full_rom') }}
         env:
           BUILD_MODE: ${{ github.event.inputs.build_mode }}
@@ -134,17 +139,17 @@ jobs:
           SRC="${{ steps.source.outputs.source_path }}"
           if unzip -tq "${SRC}" >/dev/null 2>&1; then
             if [[ "${BUILD_MODE}" == "full_rom_permissive" ]]; then
-              TARGET_BOOT="out/boot_schumann_permissive.img"
+              TARGET_KERNEL="out/kernel_schumann_permissive.img"
               TARGET_ZIP="out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip"
             else
-              TARGET_BOOT="out/boot_schumann_enforcing.img"
+              TARGET_KERNEL="out/kernel_schumann_enforcing.img"
               TARGET_ZIP="out/lineage-24.0-schumann-ENFORCING-FIXED.zip"
             fi
-            echo "Full ROM .zip detected — patching vendor/odm SELinux Enforcing policy (secilc-verified) and repacking ${TARGET_ZIP}..."
+            echo "Full ROM .zip detected — patching vendor/odm SELinux policy (secilc-verified), injecting dual-cert recovery otacerts, and signing ${TARGET_ZIP}..."
             chmod +x 06_build_automation/patch_vendor_image.sh 06_build_automation/repack_full_rom_zip.sh
             sudo ./06_build_automation/repack_full_rom_zip.sh \
               "${SRC}" \
-              "${TARGET_BOOT}" \
+              "${TARGET_KERNEL}" \
               "${TARGET_ZIP}"
             sudo chown -R "$(id -u):$(id -g)" out/
           else
@@ -153,16 +158,12 @@ jobs:
           fi
           ls -lh out/
 
-      - name: Upload boot/kernel workflow artifacts
+      - name: Upload kernel workflow artifact
         uses: actions/upload-artifact@v7
         with:
-          name: schumann-lineageos24-patched-boot
+          name: schumann-lineageos24-patched-kernel
           path: |
-            out/boot_schumann_permissive.img
-            out/boot_schumann_enforcing.img
-            out/kernel_schumann_permissive.img
-            out/kernel_schumann_enforcing.img
-            out/SHA256SUMS.txt
+            out/kernel_schumann_*.img
           if-no-files-found: error
 
       - name: Publish direct-download files to GitHub Releases
@@ -174,19 +175,14 @@ jobs:
           TAG="schumann-fixed-run${GITHUB_RUN_NUMBER}"
           ASSETS=()
           for f in \
-            out/boot_schumann_enforcing.img \
-            out/boot_schumann_permissive.img \
             out/kernel_schumann_enforcing.img \
             out/kernel_schumann_permissive.img \
             out/lineage-24.0-schumann-ENFORCING-FIXED.zip \
-            out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip \
-            out/vendor_fixed.img \
-            out/odm_fixed.img \
-            out/SHA256SUMS.txt; do
+            out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip; do
             [[ -f "${f}" ]] && ASSETS+=("${f}")
           done
           gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --cleanup-tag --yes 2>/dev/null || true
           gh release create "${TAG}" "${ASSETS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "LineageOS 24 Schumann (SCM-W09) Patched Firmware (#${GITHUB_RUN_NUMBER} - ${BUILD_MODE})" \
-            --notes "Mode: ${BUILD_MODE} | Built from Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT + secilc neverallow-verified SELinux Enforcing vendor/odm policy (oeminfo_nvm, teecd, Widevine, Hi1103 Wi-Fi/BT/GNSS, Camera/HiAI, SmartPA/USB-C audio, Touchscreen/Stylus, Health HAL, powerct, gpu_bpf_compat, literal genfscon, CAP_CHECKPOINT_RESTORE, BOE DVT2 / INX DTO panel & backlight sync, authentic BOE DVT2 3D GMP color calibration, 3-500 nits 0-10% smooth exponential brightness fix, 0%-CPU fingerprint standby guard)."
+            --title "LineageOS 24 Schumann (SCM-W09) Signed Enforcing Firmware (#${GITHUB_RUN_NUMBER} - ${BUILD_MODE})" \
+            --notes "Mode: ${BUILD_MODE} | Whole-file PKCS#7 OTA-signed LineageOS 24 ROM + Enforcing kernel_schumann_enforcing.img built from Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT + secilc neverallow-verified SELinux Enforcing vendor/odm policy, Hi1103 WoWLAN screen-off keep-alive + ARP offload, stock chargereboot offline charging animation with minui backlight, BOE DVT2 / INX DTO sync, factory 3D GMP color calibration, 3-500 nits 0-10% smooth exponential brightness curve, CAP_CHECKPOINT_RESTORE, and 0%-CPU fingerprint standby guard."
