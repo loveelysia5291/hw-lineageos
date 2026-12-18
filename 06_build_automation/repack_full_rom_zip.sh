@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Full Recovery-Flashable LineageOS 24 ROM .zip Repacker for Schumann (SCM-W09)
-# 1. Replaces boot.img (Enforcing or Permissive)
-# 2. Patches vendor.img with complete Schumann userspace & SELinux Enforcing CIL rules
-# 3. Patches odm.img and compiles a brand-new, secilc neverallow-verified
-#    /odm/etc/selinux/precompiled_sepolicy against the ROM's actual system/system_ext/product CILs!
+# 1. Replaces boot.img (Permissive default or Enforcing)
+# 2. Patches vendor.img with complete Schumann userspace, USB MTP/PTP ConfigFS,
+#    authentic DisplayDeviceConfig brightness, and stock HWSCM fingerprint
+# 3. Normalizes build.prop fingerprints (WHSCM -> HWSCM, first_api_level=28) across
+#    system, system_ext, product, vendor, and odm + OTA metadata for native Play certification
+# 4. In Enforcing mode, recompiles neverallow-verified /odm/etc/selinux/precompiled_sepolicy
 
 set -euo pipefail
 
 if [[ "${EUID}" -ne 0 ]]; then
-    echo "ERROR: Run with sudo so patch_vendor_image.sh can preserve ext4 UID/GID and SELinux xattrs." >&2
+    echo "ERROR: Run with sudo so loop-mounted ext4 UID/GID and SELinux xattrs are preserved." >&2
     exit 1
 fi
 
@@ -39,9 +41,9 @@ OUT_ZIP_ABS="${OUT_DIR}/$(basename "${OUT_ZIP}")"
 WORK="$(mktemp -d /tmp/schumann_rom_repack.XXXXXX)"
 
 MNT_VEND=""
-MNT_ODM=""
+MNT_PART=""
 cleanup() {
-    [[ -n "${MNT_ODM}" ]] && umount "${MNT_ODM}" 2>/dev/null || true
+    [[ -n "${MNT_PART}" ]] && umount "${MNT_PART}" 2>/dev/null || true
     [[ -n "${MNT_VEND}" ]] && umount "${MNT_VEND}" 2>/dev/null || true
     rm -rf "${WORK}"
 }
@@ -55,6 +57,110 @@ set_xattr() {
     else
         python3 -c 'import os, sys; os.setxattr(sys.argv[1], b"security.selinux", sys.argv[2].encode() + b"\x00")' "${target}" "${ctx}"
     fi
+}
+
+update_op_list_min_size() {
+    local part="$1"
+    local new_sz="$2"
+    if [[ -f "${WORK}/rom/dynamic_partitions_op_list" ]]; then
+        python3 "${SCRIPT_DIR}/patch_build_props.py" --update-op-list \
+            "${WORK}/rom/dynamic_partitions_op_list" "${part}" "${new_sz}"
+    fi
+}
+
+patch_ext4_sdat_partition() {
+    local part="$1"
+    local default_ctx="$2"
+    if [[ ! -f "${WORK}/rom/${part}.new.dat.br" || ! -f "${WORK}/rom/${part}.transfer.list" ]]; then
+        return 0
+    fi
+
+    echo "==> Patching ${part}.new.dat.br (authentic HWSCM fingerprint & properties)"
+    brotli -d "${WORK}/rom/${part}.new.dat.br" -o "${WORK}/${part}.new.dat"
+    python3 "${SCRIPT_DIR}/sdat_tool.py" sdat2img \
+        "${WORK}/rom/${part}.transfer.list" \
+        "${WORK}/${part}.new.dat" \
+        "${WORK}/${part}_fixed.img"
+    rm -f "${WORK}/${part}.new.dat"
+
+    e2fsck -yf "${WORK}/${part}_fixed.img" || true
+    if tune2fs -l "${WORK}/${part}_fixed.img" 2>/dev/null | grep -Eq "Filesystem features:.*\bread-only\b"; then
+        tune2fs -O ^read-only "${WORK}/${part}_fixed.img" || true
+    fi
+    if tune2fs -l "${WORK}/${part}_fixed.img" 2>/dev/null | grep -q "shared_blocks"; then
+        e2fsck -yf -E unshare_blocks "${WORK}/${part}_fixed.img" || true
+    fi
+
+    MNT_PART="${WORK}/mnt_${part}"
+    mkdir -p "${MNT_PART}"
+    mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}" || {
+        truncate -s +16M "${WORK}/${part}_fixed.img"
+        e2fsck -yf "${WORK}/${part}_fixed.img" || true
+        resize2fs "${WORK}/${part}_fixed.img"
+        mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
+    }
+
+    if [[ "${part}" == "odm" && "${KERNEL_SELINUX_MODE}" == "enforcing" ]]; then
+        FREE_ODM_KB="$(df -Pk "${MNT_PART}" | awk 'NR==2 {print $4}')"
+        if [[ "${FREE_ODM_KB:-0}" -lt 2048 ]]; then
+            umount "${MNT_PART}"
+            truncate -s +8M "${WORK}/${part}_fixed.img"
+            e2fsck -yf "${WORK}/${part}_fixed.img" || true
+            resize2fs "${WORK}/${part}_fixed.img"
+            mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
+        fi
+
+        DOLBY_RC="${MNT_PART}/etc/init/vendor.huawei.hardware.dolby.dms@1.0-service.rc"
+        if [[ -f "${DOLBY_RC}" ]]; then
+            sed -i 's|mkdir data/vendor/media|mkdir /data/vendor/media|' "${DOLBY_RC}"
+            set_xattr "${DOLBY_RC}" "u:object_r:vendor_configs_file:s0"
+        fi
+
+        MNT_VEND="${WORK}/mnt_vendor"
+        mkdir -p "${MNT_VEND}"
+        mount -o loop,ro "${WORK}/vendor_fixed.img" "${MNT_VEND}"
+
+        python3 "${SCRIPT_DIR}/compile_split_sepolicy.py" \
+            "${WORK}/rom" \
+            "${MNT_VEND}/etc/selinux" \
+            "${MNT_PART}/etc/selinux"
+
+        chown 0:0 "${MNT_PART}/etc/selinux/precompiled_sepolicy"
+        chmod 0644 "${MNT_PART}/etc/selinux/precompiled_sepolicy"
+        set_xattr "${MNT_PART}/etc/selinux/precompiled_sepolicy" "u:object_r:sepolicy_file:s0"
+        for sha_f in "${MNT_PART}"/etc/selinux/precompiled_sepolicy.*.sha256; do
+            if [[ -f "${sha_f}" ]]; then
+                chown 0:0 "${sha_f}"
+                chmod 0644 "${sha_f}"
+                set_xattr "${sha_f}" "u:object_r:vendor_configs_file:s0"
+            fi
+        done
+
+        umount "${MNT_VEND}"
+        MNT_VEND=""
+    fi
+
+    python3 "${SCRIPT_DIR}/patch_build_props.py" "${MNT_PART}" "${default_ctx}"
+
+    sync
+    umount "${MNT_PART}"
+    MNT_PART=""
+    e2fsck -yf "${WORK}/${part}_fixed.img" || true
+
+    NEW_PART_SIZE="$(stat -c%s "${WORK}/${part}_fixed.img")"
+    update_op_list_min_size "${part}" "${NEW_PART_SIZE}"
+
+    mkdir -p "${WORK}/sdat_${part}"
+    python3 "${SCRIPT_DIR}/sdat_tool.py" img2sdat \
+        "${WORK}/${part}_fixed.img" \
+        "${WORK}/sdat_${part}" \
+        --prefix "${part}"
+    rm -f "${WORK}/${part}_fixed.img"
+
+    brotli -q 6 -f "${WORK}/sdat_${part}/${part}.new.dat" -o "${WORK}/rom/${part}.new.dat.br"
+    cp -f "${WORK}/sdat_${part}/${part}.transfer.list" "${WORK}/rom/${part}.transfer.list"
+    cp -f "${WORK}/sdat_${part}/${part}.patch.dat" "${WORK}/rom/${part}.patch.dat"
+    rm -rf "${WORK}/sdat_${part}"
 }
 
 echo "==> [1/6] Extracting original ROM archive ${ORIG_ZIP}"
@@ -87,99 +193,15 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
         "${WORK}/vendor_fixed.img"
     rm -f "${WORK}/vendor_raw.img"
 
-    # Only recompile /odm/etc/selinux/precompiled_sepolicy in Enforcing mode;
-    # in Permissive mode, keep stock odm.new.dat.br untouched (100% identical to proven booting baseline).
-    if [[ "${KERNEL_SELINUX_MODE}" == "enforcing" && -f "${WORK}/rom/odm.new.dat.br" && -f "${WORK}/rom/odm.transfer.list" ]]; then
-        echo "==> [4/6] Recompiling /odm/etc/selinux/precompiled_sepolicy via secilc (strict neverallow check)"
-        brotli -d "${WORK}/rom/odm.new.dat.br" -o "${WORK}/odm.new.dat"
-        python3 "${SCRIPT_DIR}/sdat_tool.py" sdat2img \
-            "${WORK}/rom/odm.transfer.list" \
-            "${WORK}/odm.new.dat" \
-            "${WORK}/odm_fixed.img"
-        rm -f "${WORK}/odm.new.dat"
-
-        e2fsck -yf "${WORK}/odm_fixed.img" || true
-        if tune2fs -l "${WORK}/odm_fixed.img" 2>/dev/null | grep -Eq "Filesystem features:.*\bread-only\b"; then
-            tune2fs -O ^read-only "${WORK}/odm_fixed.img" || true
-        fi
-        if tune2fs -l "${WORK}/odm_fixed.img" 2>/dev/null | grep -q "shared_blocks"; then
-            e2fsck -yf -E unshare_blocks "${WORK}/odm_fixed.img" || true
-        fi
-
-        MNT_VEND="${WORK}/mnt_vendor"
-        MNT_ODM="${WORK}/mnt_odm"
-        mkdir -p "${MNT_VEND}" "${MNT_ODM}"
-        mount -o loop,ro "${WORK}/vendor_fixed.img" "${MNT_VEND}"
-        mount -o loop,rw "${WORK}/odm_fixed.img" "${MNT_ODM}" || {
-            truncate -s +8M "${WORK}/odm_fixed.img"
-            e2fsck -yf "${WORK}/odm_fixed.img" || true
-            resize2fs "${WORK}/odm_fixed.img"
-            mount -o loop,rw "${WORK}/odm_fixed.img" "${MNT_ODM}"
-        }
-
-        FREE_ODM_KB="$(df -Pk "${MNT_ODM}" | awk 'NR==2 {print $4}')"
-        if [[ "${FREE_ODM_KB:-0}" -lt 2048 ]]; then
-            umount "${MNT_ODM}"
-            truncate -s +8M "${WORK}/odm_fixed.img"
-            e2fsck -yf "${WORK}/odm_fixed.img" || true
-            resize2fs "${WORK}/odm_fixed.img"
-            mount -o loop,rw "${WORK}/odm_fixed.img" "${MNT_ODM}"
-        fi
-
-        # Fix relative path typo (`mkdir data/vendor/media` -> `mkdir /data/vendor/media`) in Dolby ODM .rc
-        DOLBY_RC="${MNT_ODM}/etc/init/vendor.huawei.hardware.dolby.dms@1.0-service.rc"
-        if [[ -f "${DOLBY_RC}" ]]; then
-            sed -i 's|mkdir data/vendor/media|mkdir /data/vendor/media|' "${DOLBY_RC}"
-            set_xattr "${DOLBY_RC}" "u:object_r:vendor_configs_file:s0"
-        fi
-
-        python3 "${SCRIPT_DIR}/compile_split_sepolicy.py" \
-            "${WORK}/rom" \
-            "${MNT_VEND}/etc/selinux" \
-            "${MNT_ODM}/etc/selinux"
-
-        chown 0:0 "${MNT_ODM}/etc/selinux/precompiled_sepolicy"
-        chmod 0644 "${MNT_ODM}/etc/selinux/precompiled_sepolicy"
-        set_xattr "${MNT_ODM}/etc/selinux/precompiled_sepolicy" "u:object_r:sepolicy_file:s0"
-        for sha_f in "${MNT_ODM}"/etc/selinux/precompiled_sepolicy.*.sha256; do
-            if [[ -f "${sha_f}" ]]; then
-                chown 0:0 "${sha_f}"
-                chmod 0644 "${sha_f}"
-                set_xattr "${sha_f}" "u:object_r:vendor_configs_file:s0"
-            fi
-        done
-
-        sync
-        umount "${MNT_ODM}"
-        MNT_ODM=""
-        umount "${MNT_VEND}"
-        MNT_VEND=""
-        e2fsck -yf "${WORK}/odm_fixed.img" || true
-
-        NEW_ODM_SIZE="$(stat -c%s "${WORK}/odm_fixed.img")"
-        if [[ -f "${WORK}/rom/dynamic_partitions_op_list" ]]; then
-            sed -i -E "s/^(resize[[:space:]]+odm(_[ab])?[[:space:]]+)[0-9]+/\1${NEW_ODM_SIZE}/" \
-                "${WORK}/rom/dynamic_partitions_op_list"
-        fi
-
-        mkdir -p "${WORK}/sdat_odm"
-        python3 "${SCRIPT_DIR}/sdat_tool.py" img2sdat \
-            "${WORK}/odm_fixed.img" \
-            "${WORK}/sdat_odm" \
-            --prefix odm
-        rm -f "${WORK}/odm_fixed.img"
-        brotli -q 6 -f "${WORK}/sdat_odm/odm.new.dat" -o "${WORK}/rom/odm.new.dat.br"
-        cp -f "${WORK}/sdat_odm/odm.transfer.list" "${WORK}/rom/odm.transfer.list"
-        cp -f "${WORK}/sdat_odm/odm.patch.dat" "${WORK}/rom/odm.patch.dat"
-        rm -rf "${WORK}/sdat_odm"
-    fi
+    echo "==> [4/6] Normalizing authentic HWSCM stock fingerprint across odm, system_ext, product & system"
+    patch_ext4_sdat_partition "odm" "u:object_r:vendor_file:s0"
+    patch_ext4_sdat_partition "system_ext" "u:object_r:system_file:s0"
+    patch_ext4_sdat_partition "product" "u:object_r:system_file:s0"
+    patch_ext4_sdat_partition "system" "u:object_r:system_file:s0"
 
     echo "==> [5/6] Compressing patched vendor_fixed.img -> vendor.new.dat.br"
     NEW_VENDOR_SIZE="$(stat -c%s "${WORK}/vendor_fixed.img")"
-    if [[ -f "${WORK}/rom/dynamic_partitions_op_list" ]]; then
-        sed -i -E "s/^(resize[[:space:]]+vendor(_[ab])?[[:space:]]+)[0-9]+/\1${NEW_VENDOR_SIZE}/" \
-            "${WORK}/rom/dynamic_partitions_op_list"
-    fi
+    update_op_list_min_size "vendor" "${NEW_VENDOR_SIZE}"
 
     mkdir -p "${WORK}/sdat_out"
     python3 "${SCRIPT_DIR}/sdat_tool.py" img2sdat \
@@ -202,7 +224,8 @@ else
     echo "[info] No vendor.new.dat.br or vendor.img found in zip; repacking with updated kernel."
 fi
 
-echo "==> [6/6] Preparing dual-cert recovery otacerts, repacking & whole-file OTA signing -> ${OUT_ZIP_ABS}"
+echo "==> [6/6] Updating OTA metadata, preparing dual-cert recovery otacerts & whole-file OTA signing -> ${OUT_ZIP_ABS}"
+python3 "${SCRIPT_DIR}/patch_build_props.py" --ota-dir "${WORK}/rom"
 python3 "${SCRIPT_DIR}/sign_ota_zip.py" --prepare-rom-dir "${WORK}/rom"
 rm -f "${OUT_ZIP_ABS}"
 (

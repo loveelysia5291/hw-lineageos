@@ -218,6 +218,7 @@ if [[ -f "${MNT_DIR}/build.prop" ]]; then
     fi
     set_xattr "${MNT_DIR}/build.prop" "u:object_r:vendor_file:s0"
 fi
+python3 "${SCRIPT_DIR}/patch_build_props.py" "${MNT_DIR}" "u:object_r:vendor_file:s0"
 
 if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
     echo "==> [5/6] Injecting Enforcing CIL rules, file_contexts, property_contexts, and hwservice_contexts into /vendor/etc/selinux"
