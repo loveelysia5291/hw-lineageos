@@ -206,6 +206,73 @@ def non_empty_cil(path: str) -> bool:
     return os.path.isfile(path) and os.path.getsize(path) > 2
 
 
+def ensure_modern_secilc(work_dir: str) -> str:
+    """
+    Android 16/17 plat_sepolicy.cil uses `(policycap netlink_xperm)` and `(allowx ... (nlmsg ...))`
+    which requires libsepol/secilc >= 3.8 (Ubuntu 24.04's apt secilc 3.5 only knows `ioctl`).
+    Tests the system secilc first; if too old, builds upstream SELinuxProject/selinux static secilc in ~4s.
+    """
+    probe_cil = os.path.join(work_dir, "nlmsg_probe.cil")
+    probe_out = os.path.join(work_dir, "nlmsg_probe.bin")
+    with open(probe_cil, "w", encoding="utf-8", newline="\n") as f:
+        f.write(
+            "(class netlink_route_socket (ioctl read write nlmsg_write))\n"
+            "(classorder (netlink_route_socket))\n"
+            "(sid kernel)\n(sidorder (kernel))\n"
+            "(user u)\n(role r)\n(userrole u r)\n"
+            "(sensitivity s0)\n(sensitivityorder (s0))\n"
+            "(userlevel u (s0))\n(userrange u ((s0) (s0)))\n"
+            "(type t)\n(roletype r t)\n"
+            "(sidcontext kernel (u r t ((s0) (s0))))\n"
+            "(policycap netlink_xperm)\n"
+            "(allow t self (netlink_route_socket (nlmsg_write)))\n"
+            "(allowx t self (nlmsg netlink_route_socket (0x12)))\n"
+        )
+
+    sys_secilc = shutil.which("secilc")
+    if sys_secilc:
+        res = subprocess.run(
+            [sys_secilc, probe_cil, "-M", "true", "-c", "30", "-o", probe_out, "-f", "/dev/null"],
+            capture_output=True,
+        )
+        if res.returncode == 0:
+            return sys_secilc
+        print("[secilc] Host secilc lacks Android 17 `nlmsg` xperm support; compiling modern static secilc from SELinuxProject/selinux...")
+
+    src_dir = os.path.join(work_dir, "selinux-src")
+    subprocess.run(
+        ["git", "clone", "--depth=1", "https://github.com/SELinuxProject/selinux.git", src_dir],
+        check=True,
+    )
+    nproc = str(os.cpu_count() or 4)
+    subprocess.run(
+        ["make", "-C", os.path.join(src_dir, "libsepol", "src"), "CFLAGS=-O2", f"-j{nproc}", "libsepol.a"],
+        check=True,
+    )
+    built_secilc = os.path.join(work_dir, "secilc_modern")
+    subprocess.run(
+        [
+            "gcc",
+            "-O2",
+            "-D_GNU_SOURCE",
+            "-D_FILE_OFFSET_BITS=64",
+            f"-I{os.path.join(src_dir, 'libsepol', 'include')}",
+            f"-I{os.path.join(src_dir, 'libsepol', 'cil', 'include')}",
+            os.path.join(src_dir, "secilc", "secilc.c"),
+            os.path.join(src_dir, "libsepol", "src", "libsepol.a"),
+            "-o",
+            built_secilc,
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [built_secilc, probe_cil, "-M", "true", "-c", "30", "-o", probe_out, "-f", "/dev/null"],
+        check=True,
+    )
+    print(f"[secilc] Built modern Android 17-compatible secilc -> {built_secilc}")
+    return built_secilc
+
+
 def main():
     if len(sys.argv) != 4:
         print(
@@ -215,9 +282,6 @@ def main():
         sys.exit(1)
 
     rom_dir, vendor_se_dir, odm_se_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-    secilc = shutil.which("secilc")
-    if not secilc:
-        raise RuntimeError("secilc not found in PATH! Install with: sudo apt-get install -y secilc")
 
     vers = open(os.path.join(vendor_se_dir, "plat_sepolicy_vers.txt"), "r", encoding="utf-8").read().strip()
     genfs_vers_file = os.path.join(vendor_se_dir, "genfs_labels_version.txt")
@@ -225,6 +289,7 @@ def main():
 
     work = tempfile.mkdtemp(prefix="schumann_secilc_")
     try:
+        secilc = ensure_modern_secilc(work)
         sys_se = os.path.join(work, "system")
         sext_se = os.path.join(work, "system_ext")
         prod_se = os.path.join(work, "product")
