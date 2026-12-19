@@ -313,20 +313,24 @@ core_only_keys = {
     "ro.config.hiaiversion",
     "persist.sys.bt.esco_transport_unit_size",
     "sys.brightness.disable_gamma_conversion",
+    "ro.audio.monitorRotation",
     "persist.vendor.recovery_update",
     "ro.fastbootd.available",
     "ro.hwui.render_ahead",
     "ro.recovery.ui.blank_unblank_on_init",
     "ro.netflix.bsp_rev",
 }
-relocated = {"sys.brightness.disable_gamma_conversion": "true"}
+relocated = {
+    "sys.brightness.disable_gamma_conversion": "true",
+    "ro.audio.monitorRotation": "true",
+}
 kept = []
 for raw_line in open(build_prop_path, "r", encoding="utf-8", errors="surrogateescape"):
     s = raw_line.rstrip("\r\n")
     if "=" in s and not s.lstrip().startswith("#"):
         k, v = s.split("=", 1)
         if k in core_only_keys:
-            if k != "sys.brightness.disable_gamma_conversion":
+            if k not in ("sys.brightness.disable_gamma_conversion", "ro.audio.monitorRotation"):
                 relocated[k] = v
             continue
     kept.append(s)
@@ -343,6 +347,11 @@ PY
         else
             printf "sys.brightness.disable_gamma_conversion=true\n" >> "${MNT_DIR}/build.prop"
         fi
+        if grep -q "^ro\.audio\.monitorRotation=" "${MNT_DIR}/build.prop"; then
+            sed -i 's/^ro\.audio\.monitorRotation=.*/ro.audio.monitorRotation=true/' "${MNT_DIR}/build.prop"
+        else
+            printf "ro.audio.monitorRotation=true\n" >> "${MNT_DIR}/build.prop"
+        fi
     fi
     if grep -q "^ro\.hardware\.fingerprint=" "${MNT_DIR}/build.prop"; then
         sed -i 's/^ro\.hardware\.fingerprint=.*/ro.hardware.fingerprint=schumann/' "${MNT_DIR}/build.prop"
@@ -358,6 +367,97 @@ bash "${SCRIPT_DIR}/build_fingerprint_shim.sh" "${MNT_DIR}/lib64/hw/fingerprint.
 chown 0:0 "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
 chmod 0644 "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
 set_xattr "${MNT_DIR}/lib64/hw/fingerprint.schumann.so" "u:object_r:vendor_file:s0"
+
+echo "==> [4c/6] Enabling ODM Dolby Atmos DAP effect & fixing Wi-Fi-only SCM-W09 GNSS cellular AGNSS timeout"
+if [[ -f "${MNT_DIR}/etc/audio_effects.xml" ]]; then
+    python3 - "${MNT_DIR}/etc/audio_effects.xml" <<'PY'
+import sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+if 'name="dap"' not in txt:
+    txt = txt.replace(
+        "<libraries>\n",
+        '<libraries>\n        <library name="dap" path="libswdap.so"/>\n',
+        1,
+    )
+    txt = txt.replace(
+        "<effects>\n",
+        '<effects>\n        <effect name="dap" library="dap" uuid="9d4921da-8225-4f29-aefa-39537a04bcaa"/>\n',
+        1,
+    )
+    open(p, "w", encoding="utf-8", newline="\n").write(txt)
+PY
+    chown 0:0 "${MNT_DIR}/etc/audio_effects.xml"
+    chmod 0644 "${MNT_DIR}/etc/audio_effects.xml"
+    set_xattr "${MNT_DIR}/etc/audio_effects.xml" "u:object_r:vendor_configs_file:s0"
+fi
+mkdir -p "${MNT_DIR}/lib64/soundfx"
+ln -sfn /odm/lib64/soundfx/libswdap.so "${MNT_DIR}/lib64/soundfx/libswdap.so"
+chown -h 0:0 "${MNT_DIR}/lib64/soundfx/libswdap.so"
+if command -v setfattr >/dev/null 2>&1; then
+    setfattr -h -n security.selinux -v "u:object_r:vendor_file:s0" "${MNT_DIR}/lib64/soundfx/libswdap.so"
+else
+    python3 -c 'import os, sys; os.setxattr(sys.argv[1], b"security.selinux", b"u:object_r:vendor_file:s0\x00", follow_symlinks=False)' "${MNT_DIR}/lib64/soundfx/libswdap.so"
+fi
+
+if [[ -f "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml" ]]; then
+    python3 - "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+subs = [
+    (r'<rmdl_mode\s+value="1"\s*/>', '<rmdl_mode value="0" />'),
+    (r'<onoffmode\s+value="1110"\s*/>', '<onoffmode value="0000" />'),
+    (r'<agps_msa>1</agps_msa>', '<agps_msa>0</agps_msa>'),
+    (r'<agps_msb>1</agps_msb>', '<agps_msb>0</agps_msb>'),
+    (r'<ecid>1</ecid>', '<ecid>0</ecid>'),
+    (r'<otdoa>1</otdoa>', '<otdoa>0</otdoa>'),
+    (r'<ganssext>1</ganssext>', '<ganssext>0</ganssext>'),
+    (r'<pref_postech>agps_msb</pref_postech>', '<pref_postech>autogps</pref_postech>'),
+    (r'<gsm>1</gsm>', '<gsm>0</gsm>'),
+    (r'<wcdma>1</wcdma>', '<wcdma>0</wcdma>'),
+    (r'<lte>1</lte>', '<lte>0</lte>'),
+    (r'<msisdn>1</msisdn>', '<msisdn>0</msisdn>'),
+    (r'<imsi>1</imsi>', '<imsi>0</imsi>'),
+    (r'<pref_setid>imsi</pref_setid>', '<pref_setid>ipaddress</pref_setid>'),
+]
+for pat, rep in subs:
+    txt = re.sub(pat, rep, txt)
+open(p, "w", encoding="utf-8", newline="\n").write(txt)
+PY
+    chown 0:0 "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml"
+    chmod 0644 "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml"
+    set_xattr "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml" "u:object_r:vendor_configs_file:s0"
+fi
+
+if [[ -f "${MNT_DIR}/etc/gnss/gnss_lss_thirdparty.conf" ]]; then
+    sed -i -E 's/^RMD_DL_(GSM|WCDMA|TD_SCDMA|LTE|CDMA)=true/RMD_DL_\1=false/' \
+        "${MNT_DIR}/etc/gnss/gnss_lss_thirdparty.conf"
+    chown 0:0 "${MNT_DIR}/etc/gnss/gnss_lss_thirdparty.conf"
+    chmod 0644 "${MNT_DIR}/etc/gnss/gnss_lss_thirdparty.conf"
+    set_xattr "${MNT_DIR}/etc/gnss/gnss_lss_thirdparty.conf" "u:object_r:vendor_configs_file:s0"
+fi
+
+if [[ -f "${MNT_DIR}/bin/hignss_1103" ]]; then
+    python3 - "${MNT_DIR}/bin/hignss_1103" <<'PY'
+import sys
+p = sys.argv[1]
+data = bytearray(open(p, "rb").read())
+off = 0x2d09e0
+# In SETINFO simt ProcessThreadProc: replace 10s timed sem_wait `mov w1, #0x2710` (01e28452)
+# with infinite blocking sem_wait `mov w1, #-1` (01008012) on Wi-Fi-only SCM-W09
+if data[off:off+4] == bytes.fromhex("01e28452"):
+    data[off:off+4] = bytes.fromhex("01008012")
+    open(p, "wb").write(data)
+    print("[hignss] Patched simt 10s poll -> blocking sem_wait (-1)")
+elif data[off:off+4] == bytes.fromhex("01008012"):
+    print("[hignss] simt already patched")
+PY
+    chown 0:2000 "${MNT_DIR}/bin/hignss_1103"
+    chmod 0755 "${MNT_DIR}/bin/hignss_1103"
+    set_xattr "${MNT_DIR}/bin/hignss_1103" "u:object_r:hi110x_daemon_exec:s0"
+fi
+
 python3 "${SCRIPT_DIR}/patch_build_props.py" "${MNT_DIR}" "u:object_r:vendor_file:s0"
 
 if [[ "${SELINUX_MODE}" == "enforcing" ]]; then

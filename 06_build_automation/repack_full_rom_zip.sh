@@ -17,6 +17,7 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ORIG_ZIP="${1:-}"
 NEW_KERNEL_IMG="${2:-}"
 OUT_ZIP="${3:-}"
@@ -100,15 +101,43 @@ patch_ext4_sdat_partition() {
         mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
     }
 
-    if [[ "${part}" == "system_ext" && "${KERNEL_SELINUX_MODE}" == "enforcing" ]]; then
+    if [[ "${part}" == "system_ext" ]]; then
         FREE_SYSEXT_KB="$(df -Pk "${MNT_PART}" | awk 'NR==2 {print $4}')"
-        if [[ "${FREE_SYSEXT_KB:-0}" -lt 1024 ]]; then
+        if [[ "${FREE_SYSEXT_KB:-0}" -lt 4096 ]]; then
             umount "${MNT_PART}"
-            truncate -s +4M "${WORK}/${part}_fixed.img"
+            truncate -s +8M "${WORK}/${part}_fixed.img"
             e2fsck -yf "${WORK}/${part}_fixed.img" || true
             resize2fs "${WORK}/${part}_fixed.img"
             mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
         fi
+
+        echo "==> Installing open-source Huawei EMUI-style Dolby Atmos & Display Color Mode system app"
+        mkdir -p "${MNT_PART}/priv-app/HuaweiDolbyAtmos" "${MNT_PART}/etc/permissions" "${MNT_PART}/etc/sysconfig"
+        if [[ -f "${REPO_ROOT}/out/HuaweiDolbyAtmos.apk" ]]; then
+            cp -f "${REPO_ROOT}/out/HuaweiDolbyAtmos.apk" "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk"
+        else
+            bash "${SCRIPT_DIR}/build_huawei_dolby_apk.sh" "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk"
+        fi
+        chown 0:0 "${MNT_PART}/priv-app/HuaweiDolbyAtmos" "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk"
+        chmod 0755 "${MNT_PART}/priv-app/HuaweiDolbyAtmos"
+        chmod 0644 "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk"
+        set_xattr "${MNT_PART}/priv-app/HuaweiDolbyAtmos" "u:object_r:system_file:s0"
+        set_xattr "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk" "u:object_r:system_file:s0"
+
+        cp -f "${REPO_ROOT}/03_device_huawei_schumann/dolby_atmos/privapp-permissions-schumann-dolby.xml" \
+            "${MNT_PART}/etc/permissions/privapp-permissions-schumann-dolby.xml"
+        chown 0:0 "${MNT_PART}/etc/permissions/privapp-permissions-schumann-dolby.xml"
+        chmod 0644 "${MNT_PART}/etc/permissions/privapp-permissions-schumann-dolby.xml"
+        set_xattr "${MNT_PART}/etc/permissions/privapp-permissions-schumann-dolby.xml" "u:object_r:system_file:s0"
+
+        cp -f "${REPO_ROOT}/03_device_huawei_schumann/dolby_atmos/hiddenapi-package-whitelist-schumann-dolby.xml" \
+            "${MNT_PART}/etc/sysconfig/hiddenapi-package-whitelist-schumann-dolby.xml"
+        chown 0:0 "${MNT_PART}/etc/sysconfig/hiddenapi-package-whitelist-schumann-dolby.xml"
+        chmod 0644 "${MNT_PART}/etc/sysconfig/hiddenapi-package-whitelist-schumann-dolby.xml"
+        set_xattr "${MNT_PART}/etc/sysconfig/hiddenapi-package-whitelist-schumann-dolby.xml" "u:object_r:system_file:s0"
+    fi
+
+    if [[ "${part}" == "system_ext" && "${KERNEL_SELINUX_MODE}" == "enforcing" ]]; then
 
         echo "==> Installing freestanding /system_ext/bin/gpu_bpf_compat (bpfloader domain)"
         mkdir -p "${MNT_PART}/bin" "${MNT_PART}/etc/init"
@@ -166,6 +195,26 @@ PY
         fi
     fi
 
+    if [[ "${part}" == "odm" ]]; then
+        DOLBY_RC="${MNT_PART}/etc/init/vendor.huawei.hardware.dolby.dms@1.0-service.rc"
+        if [[ -f "${DOLBY_RC}" ]]; then
+            sed -i 's|mkdir data/vendor/media|mkdir /data/vendor/media|' "${DOLBY_RC}"
+            chown 0:0 "${DOLBY_RC}"
+            chmod 0644 "${DOLBY_RC}"
+            set_xattr "${DOLBY_RC}" "u:object_r:vendor_configs_file:s0"
+        fi
+        if [[ -f "${MNT_PART}/etc/build.prop" ]]; then
+            if grep -q "^ro\.odm\.config\.dolby_dap=" "${MNT_PART}/etc/build.prop"; then
+                sed -i 's/^ro\.odm\.config\.dolby_dap=.*/ro.odm.config.dolby_dap=true/' "${MNT_PART}/etc/build.prop"
+            else
+                printf "\nro.odm.config.dolby_dap=true\n" >> "${MNT_PART}/etc/build.prop"
+            fi
+            chown 0:0 "${MNT_PART}/etc/build.prop"
+            chmod 0644 "${MNT_PART}/etc/build.prop"
+            set_xattr "${MNT_PART}/etc/build.prop" "u:object_r:vendor_file:s0"
+        fi
+    fi
+
     if [[ "${part}" == "odm" && "${KERNEL_SELINUX_MODE}" == "enforcing" ]]; then
         FREE_ODM_KB="$(df -Pk "${MNT_PART}" | awk 'NR==2 {print $4}')"
         if [[ "${FREE_ODM_KB:-0}" -lt 2048 ]]; then
@@ -174,12 +223,6 @@ PY
             e2fsck -yf "${WORK}/${part}_fixed.img" || true
             resize2fs "${WORK}/${part}_fixed.img"
             mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
-        fi
-
-        DOLBY_RC="${MNT_PART}/etc/init/vendor.huawei.hardware.dolby.dms@1.0-service.rc"
-        if [[ -f "${DOLBY_RC}" ]]; then
-            sed -i 's|mkdir data/vendor/media|mkdir /data/vendor/media|' "${DOLBY_RC}"
-            set_xattr "${DOLBY_RC}" "u:object_r:vendor_configs_file:s0"
         fi
 
         MNT_VEND="${WORK}/mnt_vendor"

@@ -4,9 +4,11 @@
 # Kirin 980 (schumann / SCM-W09) vendor initialization:
 # 1. Early-boot vibrator LED transient trigger setup under vendor_init (preventing
 #    SELinux Enforcing sysfs_hisi_vibrator init denial & vibrator HAL null-deref)
-# 2. LineageOS Charging Control sysfs ownership (/sys/class/hw_power/interface/charging_control)
-# 3. Balanced VM watermarks & offline charger DDR devfreq power-save initialization
-# 4. Kirin 980 tri-cluster EAS & schedutil responsiveness optimization
+# 2. LineageOS Charging Control & Display Color Mode / XCC RGB sysfs ownership
+# 3. Wi-Fi-only GNSS config sync (/data/vendor/gnss/gnss_config_hisi.xml) eliminating
+#    10-second cellular AGNSS timeout & msg queue overflow on dirty flashes
+# 4. Balanced VM watermarks & offline charger DDR devfreq power-save initialization
+# 5. Kirin 980 tri-cluster EAS & schedutil responsiveness optimization
 
 on early-boot
     # Initialize Hisilicon PMIC vibrator transient LED trigger before HAL start
@@ -26,11 +28,24 @@ on early-boot
     chown system system /sys/class/hw_power/interface/charging_control
     chmod 0660 /sys/class/hw_power/interface/charging_control
 
+    # Allow Display Color Mode (Standard sRGB 3D GMP vs Vivid) & XCC Color Temperature control
+    # (SELinux Enforcing restricts sysfs_livedisplay_tuneable strictly to authorized privileged/HAL domains)
+    chown system system /sys/devices/virtual/graphics/fb0/color_enhance
+    chown system system /sys/devices/virtual/graphics/fb0/rgb
+    chmod 0666 /sys/devices/virtual/graphics/fb0/color_enhance
+    chmod 0666 /sys/devices/virtual/graphics/fb0/rgb
+
 on post-fs-data
     # ~38 MiB order-0 free buffer headroom without waking kswapd excessively
     write /proc/sys/vm/min_free_kbytes 16384
     write /proc/sys/vm/watermark_scale_factor 50
     write /proc/sys/vm/extra_free_kbytes 12288
+
+    # Ensure Wi-Fi-only SCM-W09 GNSS config (no cellular AGNSS/IMSI polling) is synced to /data
+    mkdir /data/vendor/gnss 0770 system system
+    copy /vendor/etc/gnss/config/gnss_config_hisi.xml /data/vendor/gnss/gnss_config_hisi.xml
+    chown gps system /data/vendor/gnss/gnss_config_hisi.xml
+    chmod 0660 /data/vendor/gnss/gnss_config_hisi.xml
 
 on charger
     write /sys/class/devfreq/ddrfreq/min_freq 0
