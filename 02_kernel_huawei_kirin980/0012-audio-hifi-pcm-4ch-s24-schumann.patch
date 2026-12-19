@@ -1,0 +1,64 @@
+From: Schumann LineageOS Port <schumann@lineageos.org>
+Date: Sat, 19 Dec 2026 21:58:00 +0800
+Subject: [PATCH 12/12] ASoC: hisi_pcm_hifi: enable 4-channel S24_LE primary/lowlatency PCM for MediaPad M6
+
+Stock EMUI 10 MediaPad M6 (SCM-W09 / schumann) drives its 4x TFA9874
+SmartPA speakers via a 4-channel, 48 kHz, S24_LE (960 frames x 2 periods =
+30,720 bytes = 0x7800) primary/lowlatency PCM stream to the HiFi DSP.
+
+The Kirin 980 phone kernel restricts:
+  1. hisi_pcm_hardware_playback / lowlatency_playback .formats to S16_LE only
+  2. PCM_DMA_BUF_PLAYBACK_PRIMARY_LEN to 15,360 bytes (0x3c00)
+
+Match the exact stock MediaPad M6 g_pcm_dma_buf_config layout (0x7800 primary
+and lowlatency buffers, 0x21c00 normal capture buffer) and advertise both
+SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE so both stereo S16_LE and
+authentic 4-channel S24_LE audio HALs work seamlessly.
+---
+ sound/soc/hisilicon/hisi_pcm_hifi.c | 4 ++--
+ sound/soc/hisilicon/hisi_pcm_hifi.h | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/sound/soc/hisilicon/hisi_pcm_hifi.c b/sound/soc/hisilicon/hisi_pcm_hifi.c
+index 111111111111..222222222222 100644
+--- a/sound/soc/hisilicon/hisi_pcm_hifi.c
++++ b/sound/soc/hisilicon/hisi_pcm_hifi.c
+@@ -263,7 +263,7 @@ static const struct snd_pcm_hardware hisi_pcm_hardware_playback =
+ 		| SNDRV_PCM_INFO_MMAP
+ 		| SNDRV_PCM_INFO_MMAP_VALID
+ 		| SNDRV_PCM_INFO_PAUSE,
+-	.formats          = SNDRV_PCM_FMTBIT_S16_LE,
++	.formats          = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE,
+ 	.channels_min     = HISI_PCM_PB_MIN_CHANNELS,
+ 	.channels_max     = HISI_PCM_PB_MAX_CHANNELS,
+ 	.buffer_bytes_max = PCM_DMA_BUF_PLAYBACK_PRIMARY_LEN,
+@@ -335,7 +335,7 @@ static const struct snd_pcm_hardware hisi_pcm_hardware_lowlatency_playback =
+ 		| SNDRV_PCM_INFO_MMAP
+ 		| SNDRV_PCM_INFO_MMAP_VALID
+ 		| SNDRV_PCM_INFO_PAUSE,
+-	.formats          = SNDRV_PCM_FMTBIT_S16_LE,
++	.formats          = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE,
+ 	.channels_min     = HISI_PCM_PB_MIN_CHANNELS,
+ 	.channels_max     = HISI_PCM_PB_MAX_CHANNELS,
+ 	.buffer_bytes_max = PCM_DMA_BUF_PLAYBACK_PRIMARY_LEN,
+diff --git a/sound/soc/hisilicon/hisi_pcm_hifi.h b/sound/soc/hisilicon/hisi_pcm_hifi.h
+index 111111111111..222222222222 100644
+--- a/sound/soc/hisilicon/hisi_pcm_hifi.h
++++ b/sound/soc/hisilicon/hisi_pcm_hifi.h
+@@ -251,12 +251,12 @@ struct hifi_chn_pcm_period_elapsed
+ 	unsigned int    msg_timestamp;
+ };
+ 
+-#define PCM_DMA_BUF_PLAYBACK_PRIMARY_LEN (48*20*2*2*4)
++#define PCM_DMA_BUF_PLAYBACK_PRIMARY_LEN (48*20*4*4*2)
+ #define PCM_DMA_BUF_PLAYBACK_DIRECT_LEN (384*20*4*2*4)
+ 
+ #define PCM_DMA_BUF_MMAP_MAX_SIZE (48*5*2*2*16)
+ 
+-#define PCM_DMA_BUF_PLAYBACK_LEN    (0x00030000)
++#define PCM_DMA_BUF_PLAYBACK_LEN    (0x00021c00)
+ #define PCM_DMA_BUF_0_PLAYBACK_BASE (PCM_PLAY_BUFF_LOCATION)
+ #define PCM_DMA_BUF_0_PLAYBACK_LEN  (PCM_DMA_BUF_PLAYBACK_PRIMARY_LEN)
+ #define PCM_DMA_BUF_0_CAPTURE_BASE  (PCM_DMA_BUF_0_PLAYBACK_BASE+PCM_DMA_BUF_0_PLAYBACK_LEN)
+-- 
+2.43.0

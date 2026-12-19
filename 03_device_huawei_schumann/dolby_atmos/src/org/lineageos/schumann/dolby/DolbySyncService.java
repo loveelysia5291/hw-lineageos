@@ -29,6 +29,7 @@ public final class DolbySyncService extends Service {
     private int mLastRotation = -1;
     private int mLastVolumeTier = -1;
     private boolean mVolumeReceiverRegistered = false;
+    private boolean mScreenReceiverRegistered = false;
 
     private static final class RouteDeviceCallback extends AudioDeviceCallback {
         private final DolbySyncService mOwner;
@@ -88,9 +89,30 @@ public final class DolbySyncService extends Service {
         }
     }
 
+    private static final class ScreenOnReceiver extends BroadcastReceiver {
+        private final DolbySyncService mOwner;
+
+        ScreenOnReceiver(DolbySyncService owner) {
+            mOwner = owner;
+        }
+
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) {
+                return;
+            }
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)) {
+                DisplayColorController.applyAll(mOwner);
+                mOwner.mHandler.postDelayed(() -> DisplayColorController.applyAll(mOwner), 250L);
+            }
+        }
+    }
+
     private final AudioDeviceCallback mAudioDeviceCallback = new RouteDeviceCallback(this);
     private final DisplayManager.DisplayListener mDisplayListener = new RotationDisplayListener(this);
     private final BroadcastReceiver mVolumeReceiver = new VolumeChangedReceiver(this);
+    private final BroadcastReceiver mScreenReceiver = new ScreenOnReceiver(this);
 
     @Override
     public void onCreate() {
@@ -117,6 +139,17 @@ public final class DolbySyncService extends Service {
                 registerReceiver(mVolumeReceiver, vf);
             }
             mVolumeReceiverRegistered = true;
+        }
+        if (!mScreenReceiverRegistered) {
+            IntentFilter sf = new IntentFilter();
+            sf.addAction(Intent.ACTION_SCREEN_ON);
+            sf.addAction(Intent.ACTION_USER_PRESENT);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(mScreenReceiver, sf, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(mScreenReceiver, sf);
+            }
+            mScreenReceiverRegistered = true;
         }
     }
 
@@ -163,6 +196,13 @@ public final class DolbySyncService extends Service {
             } catch (Throwable ignored) {
             }
             mVolumeReceiverRegistered = false;
+        }
+        if (mScreenReceiverRegistered) {
+            try {
+                unregisterReceiver(mScreenReceiver);
+            } catch (Throwable ignored) {
+            }
+            mScreenReceiverRegistered = false;
         }
         super.onDestroy();
     }

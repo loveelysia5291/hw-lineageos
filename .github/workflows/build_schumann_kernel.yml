@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "編譯選項：full_rom_permissive = 完整寬容模式 ROM 全包（推薦預設） | boot_only = 單獨編譯寬容 boot (~6分鐘) | boot_only_enforcing = 單獨編譯強制 boot (~6分鐘) | full_rom_enforcing = 完整強制模式 ROM 全包（實驗性）"
+        description: "編譯選項：boot_only_enforcing = 單獨編譯強制 boot (~10分鐘，預設) | boot_only = 單獨編譯寬容 boot (~10分鐘) | full_rom_enforcing = 完整強制模式 ROM 全包（有改動 vendor 時選此項） | full_rom_permissive = 完整寬容模式 ROM 全包"
         required: true
         type: choice
-        default: "full_rom_permissive"
+        default: "boot_only_enforcing"
         options:
-          - "full_rom_permissive"
-          - "boot_only"
           - "boot_only_enforcing"
+          - "boot_only"
           - "full_rom_enforcing"
+          - "full_rom_permissive"
       rom_or_kernel_url:
         description: "選填：原版 ROM .zip 或 boot.img 下載網址（留空則自動使用 Repo Secret 或現有 Release 模板）"
         required: false
