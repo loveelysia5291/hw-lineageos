@@ -1,27 +1,57 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
-Date: Fri, 18 Dec 2026 22:12:00 +0800
-Subject: [PATCH 3/9] fingerprint: preserve screen-off wakeup IRQ and filter low glitches
+Date: Sat, 19 Dec 2026 15:25:00 +0800
+Subject: [PATCH 3/11] fingerprint: preserve screen-off wakeup IRQ, expose fb_blank & stop freeze thrash
 
-Keep IRQF_NO_SUSPEND + enable_irq_wake() active when the display is blanked so
-screen-off fingerprint unlock always wakes and unlocks the device immediately,
-even after extended screen-off standby.
+Preserve 24/7 instant screen-off fingerprint unlock while cutting standby CPU
+and eliminating kernel try_to_freeze_tasks thrashing (failed_freeze):
 
-1. Filter transient IRQ_GPIO_LOW glitches unconditionally before acquiring
-   fpc_ttw_wl so falling-edge noise never holds the wakeup source.
-2. Trim FPC_TTW_HOLD_TIME from 1000 ms to 300 ms (covering the ~140 ms TEE
-   capture + match + PowerManager wakeup path, while fp_ioc_enable_irq()
-   relaxes ttw_wl immediately upon re-arm).
-3. Deliver sysfs_notify("irq") with zero kernel delay so CDFinger FPS1256S
-   TrustZone TA (set_algo_irq_convergence) measures the true ~24 ms hardware
-   IRQ gap and converges trigger_val naturally, while userspace backoff on
-   FPC_LIB_FINGER_LOST (fingerprint.schumann.so) throttles idle CPU load.
+1. Filter transient IRQ_GPIO_LOW glitches unconditionally before taking
+   fpc_ttw_wl.
+2. Track FB_EVENT_BLANK unconditionally via fb_register_client() and expose
+   /sys/devices/platform/fingerprint/fb_blank with sysfs_notify() so
+   fingerprint.schumann.so can sleep at 800 ms low-duty-cycle standby while
+   screen is off and wake in < 1 ms via poll(POLLPRI) when the display turns on.
+3. Only acquire fpc_ttw_wl (1200 ms) when the display is blanked and keep it
+   across the 800 ms screen-off backoff window (relaxing immediately on
+   FB_BLANK_UNBLANK), preventing autosleep from thrashing try_to_freeze_tasks()
+   every cycle or freezing fps_hal_ext while irq_enabled is false.
 ---
 diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
-index 4a31633..68e01c9 100644
 --- a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
 +++ b/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
-@@ -773,15 +773,14 @@ static irqreturn_t fingerprint_irq_handler(int irq, void *handle)
+@@ -582,6 +582,22 @@
+ static DEVICE_ATTR(ud_fingerprint_chip_info, 0440,
+ 	ud_fingerprint_chip_info_show, NULL);
+ 
++static ssize_t fb_blank_show(struct device *device,
++	struct device_attribute *attribute, char *buffer)
++{
++	struct fp_data *fp = dev_get_drvdata(device);
++	int blank = 0;
++
++	if (buffer == NULL || fp == NULL)
++		return -EINVAL;
++#if defined(CONFIG_FB)
++	blank = READ_ONCE(fp->fb_blank);
++#endif
++	return scnprintf(buffer, PAGE_SIZE, "%d\n", blank);
++}
++
++static DEVICE_ATTR(fb_blank, 0444, fb_blank_show, NULL);
++
+ static struct attribute *attributes[] = {
+ 	&dev_attr_irq.attr,
+ 	&dev_attr_fingerprint_chip_info.attr,
+@@ -594,6 +610,7 @@
+ 	&dev_attr_module_id_ud.attr,
+ 	&dev_attr_low_temperature.attr,
+ 	&dev_attr_ud_fingerprint_chip_info.attr,
++	&dev_attr_fb_blank.attr,
+ 	NULL
+ };
+ 
+@@ -773,14 +790,18 @@
  		pr_err("%s: USE_TP_IRQ\n", __func__);
  		return IRQ_HANDLED;
  	}
@@ -30,20 +60,75 @@ index 4a31633..68e01c9 100644
 +	if (irq_gpio == IRQ_GPIO_LOW)
 +		return IRQ_HANDLED;
 +
++#if defined(CONFIG_FB)
++	if (fp->wakeup_enabled && READ_ONCE(fp->fb_blank) != FB_BLANK_UNBLANK)
++		__pm_wakeup_event(&fp->ttw_wl, FPC_TTW_HOLD_TIME);
++#else
  	if (fp->wakeup_enabled)
  		__pm_wakeup_event(&fp->ttw_wl, FPC_TTW_HOLD_TIME);
- 
+-
 -	if (fp->irq_custom_scheme == FP_IRQ_SCHEME_ONE) {
 -		irq_gpio = gpio_get_value(fp->irq_gpio);
 -		if (irq_gpio == IRQ_GPIO_LOW)
 -			return IRQ_HANDLED;
 -	}
--
++#endif
+ 
  	sysfs_notify(&fp->pf_dev->dev.kobj, NULL,
  		dev_attr_irq.attr.name);
- 	return IRQ_HANDLED;
+@@ -1325,8 +1346,13 @@
+ 		return;
+ 	}
+ 	fp_ready_flg = true;
++#if defined(CONFIG_FB)
++	if (fp->ttw_wl.active && READ_ONCE(fp->fb_blank) == FB_BLANK_UNBLANK)
++		__pm_relax(&fp->ttw_wl);
++#else
+ 	if (fp->ttw_wl.active)
+ 		__pm_relax(&fp->ttw_wl);
++#endif
+ 	if (fp->irq_enabled == true) {
+ 		hwlog_info("%s fp irq already enable", __func__);
+ 		return;
+@@ -2251,7 +2277,14 @@
+ 	smp_rmb();
+ 	if (event_data->data && (event == FB_EVENT_BLANK) &&
+ 		(event_data->info == registered_fb[0])) {
++		int prev_blank = READ_ONCE(fingerprint->fb_blank);
++
+ 		blank = event_data->data;
++		WRITE_ONCE(fingerprint->fb_blank, *blank);
++		if (*blank == FB_BLANK_UNBLANK && fingerprint->ttw_wl.active)
++			__pm_relax(&fingerprint->ttw_wl);
++		if ((prev_blank == FB_BLANK_UNBLANK) != (*blank == FB_BLANK_UNBLANK))
++			sysfs_notify(&fingerprint->pf_dev->dev.kobj, NULL, "fb_blank");
+ 		if (*blank == FB_BLANK_UNBLANK && fingerprint->irq_enabled == true) {
+ 			hwlog_info("%s fingerprint fb unblank\n", __func__);
+ 			sysfs_notify(&fingerprint->pf_dev->dev.kobj, NULL, "irq");
+@@ -2346,15 +2379,13 @@
+ 	ret = fingerprint_device_init(fp, dev);
+ 
+ #if defined(CONFIG_FB)
+-	if (fp->notify_enable == FP_UNBLANK_NOTIFY_ENABLE) {
+-		fp->fb_fp_notify.next = NULL;
+-		fp->fb_fp_notify.priority = -1;
+-		fp->fb_fp_notify.notifier_call = fb_notifier_callback;
+-		ret = fb_register_client(&fp->fb_fp_notify);
+-		if (ret)
+-			hwlog_err("fp register fb_notifier fail: %d,enable value:%d\n",
+-				ret, fp->notify_enable);
+-	}
++	fp->fb_blank = FB_BLANK_UNBLANK;
++	fp->notify_enable = FP_UNBLANK_NOTIFY_ENABLE;
++	fp->fb_fp_notify.next = NULL;
++	fp->fb_fp_notify.priority = -1;
++	fp->fb_fp_notify.notifier_call = fb_notifier_callback;
++	if (fb_register_client(&fp->fb_fp_notify))
++		hwlog_err("fp register fb_notifier fail\n");
+ #endif
+ 
+ exit:
 diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.h b/drivers/huawei_platform/sensor/fingerprint/fingerprint.h
-index 5f19861..048e694 100644
 --- a/drivers/huawei_platform/sensor/fingerprint/fingerprint.h
 +++ b/drivers/huawei_platform/sensor/fingerprint/fingerprint.h
 @@ -53,7 +53,7 @@
@@ -51,7 +136,15 @@ index 5f19861..048e694 100644
  #define NAVIGATION_ADJUST_TURN270 270
  
 -#define FPC_TTW_HOLD_TIME 1000
-+#define FPC_TTW_HOLD_TIME 300
++#define FPC_TTW_HOLD_TIME 1200
  #define FP_DEV_NAME      "fingerprint"
  #define FP_CLASS_NAME    "fpsensor"
  #define FP_IOC_MAGIC     'f'  /* define magic number */
+@@ -195,6 +195,7 @@
+ #if defined(CONFIG_FB)
+ 	struct notifier_block fb_fp_notify;
+ 	unsigned int notify_enable;
++	int fb_blank;
+ #endif
+ };
+ 

@@ -17,6 +17,7 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ORIG_ZIP="${1:-}"
 NEW_KERNEL_IMG="${2:-}"
 OUT_ZIP="${3:-}"
@@ -100,6 +101,129 @@ patch_ext4_sdat_partition() {
         mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
     }
 
+    if [[ "${part}" == "system_ext" ]]; then
+        FREE_SYSEXT_KB="$(df -Pk "${MNT_PART}" | awk 'NR==2 {print $4}')"
+        if [[ "${FREE_SYSEXT_KB:-0}" -lt 4096 ]]; then
+            umount "${MNT_PART}"
+            truncate -s +8M "${WORK}/${part}_fixed.img"
+            e2fsck -yf "${WORK}/${part}_fixed.img" || true
+            resize2fs "${WORK}/${part}_fixed.img"
+            mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
+        fi
+
+        echo "==> Installing open-source Huawei EMUI-style Dolby Atmos & Display Color Mode system app"
+        mkdir -p "${MNT_PART}/priv-app/HuaweiDolbyAtmos" "${MNT_PART}/etc/permissions" "${MNT_PART}/etc/sysconfig"
+        if [[ -f "${REPO_ROOT}/out/HuaweiDolbyAtmos.apk" ]]; then
+            cp -f "${REPO_ROOT}/out/HuaweiDolbyAtmos.apk" "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk"
+        else
+            bash "${SCRIPT_DIR}/build_huawei_dolby_apk.sh" "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk"
+        fi
+        chown 0:0 "${MNT_PART}/priv-app/HuaweiDolbyAtmos" "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk"
+        chmod 0755 "${MNT_PART}/priv-app/HuaweiDolbyAtmos"
+        chmod 0644 "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk"
+        set_xattr "${MNT_PART}/priv-app/HuaweiDolbyAtmos" "u:object_r:system_file:s0"
+        set_xattr "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk" "u:object_r:system_file:s0"
+
+        cp -f "${REPO_ROOT}/03_device_huawei_schumann/dolby_atmos/privapp-permissions-schumann-dolby.xml" \
+            "${MNT_PART}/etc/permissions/privapp-permissions-schumann-dolby.xml"
+        chown 0:0 "${MNT_PART}/etc/permissions/privapp-permissions-schumann-dolby.xml"
+        chmod 0644 "${MNT_PART}/etc/permissions/privapp-permissions-schumann-dolby.xml"
+        set_xattr "${MNT_PART}/etc/permissions/privapp-permissions-schumann-dolby.xml" "u:object_r:system_file:s0"
+
+        cp -f "${REPO_ROOT}/03_device_huawei_schumann/dolby_atmos/hiddenapi-package-whitelist-schumann-dolby.xml" \
+            "${MNT_PART}/etc/sysconfig/hiddenapi-package-whitelist-schumann-dolby.xml"
+        chown 0:0 "${MNT_PART}/etc/sysconfig/hiddenapi-package-whitelist-schumann-dolby.xml"
+        chmod 0644 "${MNT_PART}/etc/sysconfig/hiddenapi-package-whitelist-schumann-dolby.xml"
+        set_xattr "${MNT_PART}/etc/sysconfig/hiddenapi-package-whitelist-schumann-dolby.xml" "u:object_r:system_file:s0"
+    fi
+
+    if [[ "${part}" == "system_ext" && "${KERNEL_SELINUX_MODE}" == "enforcing" ]]; then
+
+        echo "==> Installing freestanding /system_ext/bin/gpu_bpf_compat (bpfloader domain)"
+        mkdir -p "${MNT_PART}/bin" "${MNT_PART}/etc/init"
+        bash "${SCRIPT_DIR}/build_gpu_bpf_compat.sh" "${MNT_PART}/bin/gpu_bpf_compat"
+        chown 0:2000 "${MNT_PART}/bin/gpu_bpf_compat"
+        chmod 0755 "${MNT_PART}/bin/gpu_bpf_compat"
+        set_xattr "${MNT_PART}/bin/gpu_bpf_compat" "u:object_r:bpfloader_exec:s0"
+
+        cat > "${MNT_PART}/etc/init/gpu_bpf_compat.rc" <<'RC'
+on property:bpf.progs_loaded=1
+    exec -- /system_ext/bin/gpu_bpf_compat
+RC
+        chown 0:0 "${MNT_PART}/etc/init/gpu_bpf_compat.rc"
+        chmod 0644 "${MNT_PART}/etc/init/gpu_bpf_compat.rc"
+        set_xattr "${MNT_PART}/etc/init/gpu_bpf_compat.rc" "u:object_r:system_file:s0"
+
+        SEXT_FC="${MNT_PART}/etc/selinux/system_ext_file_contexts"
+        if [[ -f "${SEXT_FC}" ]] && ! grep -q "gpu_bpf_compat" "${SEXT_FC}"; then
+            printf "\n/(system_ext|system/system_ext)/bin/gpu_bpf_compat  u:object_r:bpfloader_exec:s0\n" >> "${SEXT_FC}"
+            chown 0:0 "${SEXT_FC}"
+            chmod 0644 "${SEXT_FC}"
+            set_xattr "${SEXT_FC}" "u:object_r:file_contexts_file:s0"
+        fi
+
+        if [[ -s "${WORK}/vendor_relocated.prop" && -f "${MNT_PART}/etc/build.prop" ]]; then
+            python3 - "${MNT_PART}/etc/build.prop" "${WORK}/vendor_relocated.prop" <<'PY'
+import sys
+dst_path, src_path = sys.argv[1], sys.argv[2]
+dst_lines = [l.rstrip("\r\n") for l in open(dst_path, "r", encoding="utf-8", errors="surrogateescape")]
+reloc = {}
+for l in open(src_path, "r", encoding="utf-8"):
+    s = l.rstrip("\r\n")
+    if "=" in s and not s.lstrip().startswith("#"):
+        k, v = s.split("=", 1)
+        reloc[k] = v
+out = []
+seen = set()
+for s in dst_lines:
+    if "=" in s and not s.lstrip().startswith("#"):
+        k = s.split("=", 1)[0]
+        if k in reloc:
+            out.append(f"{k}={reloc[k]}")
+            seen.add(k)
+            continue
+    out.append(s)
+for k, v in reloc.items():
+    if k not in seen:
+        out.append(f"{k}={v}")
+with open(dst_path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as fp:
+    fp.write("\n".join(out) + "\n")
+PY
+            chown 0:0 "${MNT_PART}/etc/build.prop"
+            chmod 0644 "${MNT_PART}/etc/build.prop"
+            set_xattr "${MNT_PART}/etc/build.prop" "u:object_r:system_file:s0"
+        fi
+    fi
+
+    if [[ "${part}" == "odm" ]]; then
+        DOLBY_RC="${MNT_PART}/etc/init/vendor.huawei.hardware.dolby.dms@1.0-service.rc"
+        if [[ -f "${DOLBY_RC}" ]]; then
+            sed -i 's|mkdir data/vendor/media|mkdir /data/vendor/media|' "${DOLBY_RC}"
+            if ! grep -q "restorecon_recursive /data/vendor/media" "${DOLBY_RC}"; then
+                sed -i '/mkdir \/data\/vendor\/media/a\    restorecon_recursive /data/vendor/media' "${DOLBY_RC}"
+            fi
+            chown 0:0 "${DOLBY_RC}"
+            chmod 0644 "${DOLBY_RC}"
+            set_xattr "${DOLBY_RC}" "u:object_r:vendor_configs_file:s0"
+        fi
+        if [[ -f "${MNT_PART}/lib64/libdlbdsservice.so" ]]; then
+            python3 "${SCRIPT_DIR}/patch_libdlbdsservice.py" "${MNT_PART}/lib64/libdlbdsservice.so"
+            chown 0:0 "${MNT_PART}/lib64/libdlbdsservice.so"
+            chmod 0644 "${MNT_PART}/lib64/libdlbdsservice.so"
+            set_xattr "${MNT_PART}/lib64/libdlbdsservice.so" "u:object_r:vendor_file:s0"
+        fi
+        if [[ -f "${MNT_PART}/etc/build.prop" ]]; then
+            if grep -q "^ro\.odm\.config\.dolby_dap=" "${MNT_PART}/etc/build.prop"; then
+                sed -i 's/^ro\.odm\.config\.dolby_dap=.*/ro.odm.config.dolby_dap=true/' "${MNT_PART}/etc/build.prop"
+            else
+                printf "\nro.odm.config.dolby_dap=true\n" >> "${MNT_PART}/etc/build.prop"
+            fi
+            chown 0:0 "${MNT_PART}/etc/build.prop"
+            chmod 0644 "${MNT_PART}/etc/build.prop"
+            set_xattr "${MNT_PART}/etc/build.prop" "u:object_r:vendor_file:s0"
+        fi
+    fi
+
     if [[ "${part}" == "odm" && "${KERNEL_SELINUX_MODE}" == "enforcing" ]]; then
         FREE_ODM_KB="$(df -Pk "${MNT_PART}" | awk 'NR==2 {print $4}')"
         if [[ "${FREE_ODM_KB:-0}" -lt 2048 ]]; then
@@ -108,12 +232,6 @@ patch_ext4_sdat_partition() {
             e2fsck -yf "${WORK}/${part}_fixed.img" || true
             resize2fs "${WORK}/${part}_fixed.img"
             mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
-        fi
-
-        DOLBY_RC="${MNT_PART}/etc/init/vendor.huawei.hardware.dolby.dms@1.0-service.rc"
-        if [[ -f "${DOLBY_RC}" ]]; then
-            sed -i 's|mkdir data/vendor/media|mkdir /data/vendor/media|' "${DOLBY_RC}"
-            set_xattr "${DOLBY_RC}" "u:object_r:vendor_configs_file:s0"
         fi
 
         MNT_VEND="${WORK}/mnt_vendor"
@@ -188,14 +306,15 @@ if [[ -f "${WORK}/rom/vendor.new.dat.br" && -f "${WORK}/rom/vendor.transfer.list
         "${WORK}/vendor_raw.img"
     rm -f "${WORK}/vendor.new.dat"
 
+    RELOCATE_GPU_BPF_COMPAT=1 VENDOR_RELOCATED_PROPS_OUT="${WORK}/vendor_relocated.prop" \
     bash "${SCRIPT_DIR}/patch_vendor_image.sh" \
         "${WORK}/vendor_raw.img" \
         "${WORK}/vendor_fixed.img"
     rm -f "${WORK}/vendor_raw.img"
 
-    echo "==> [4/6] Normalizing authentic HWSCM stock fingerprint across odm, system_ext, product & system"
-    patch_ext4_sdat_partition "odm" "u:object_r:vendor_file:s0"
+    echo "==> [4/6] Normalizing stock HWSCM props & split SELinux across system_ext, odm, product & system"
     patch_ext4_sdat_partition "system_ext" "u:object_r:system_file:s0"
+    patch_ext4_sdat_partition "odm" "u:object_r:vendor_file:s0"
     patch_ext4_sdat_partition "product" "u:object_r:system_file:s0"
     patch_ext4_sdat_partition "system" "u:object_r:system_file:s0"
 

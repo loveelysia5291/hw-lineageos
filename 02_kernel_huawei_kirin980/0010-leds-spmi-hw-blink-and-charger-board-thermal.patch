@@ -1,0 +1,513 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Sat, 19 Dec 2026 13:35:00 +0800
+Subject: [PATCH 10/10] leds: hisi_leds_spmi: hardware PMIC blink/breath & charger board thermal guard
+
+1. drivers/leds/led-core.c:
+   - Preserve *delay_on and *delay_off across led_stop_software_blink() in
+     led_blink_set() so ledtrig-timer's aliased &led_cdev->blink_delay_off
+     pointer is not zeroed before hardware blink_set() reads it.
+2. drivers/leds/hisi_leds_spmi.c & include/linux/hisi/hisi_leds.h:
+   - Enable HI6421V700 SPMI PMIC hardware LED blink/fade registers
+     (dr_time_config0 / dr_time_config1 / dr_led_ctrl / dr_out_ctrl) for both
+     Linux timer trigger (delay_on/delay_off) and upstream LineageOS Lights
+     HAL attributes (blink, breath, pause_lo, pause_hi, ramp_step_ms,
+     start_idx, duty_pcts), restoring zero-CPU-wakeup low-battery and
+     notification LED blinking even during deep suspend.
+3. drivers/huawei_platform/power/charger/huawei_charger_power_interface.c:
+   - Treat unregistered LVC direct_charger as non-blocking in
+     charging_control_show() and expose 0660 mode so LineageOS Charging
+     Control works on non-SCP tablets (SCM-W09).
+4. drivers/huawei_platform/power/charger/charger_ap/huawei_charger.c:
+   - Complement the stock SCM-W09 battery NTC JEITA & multi-segment CC/CV
+     curve with multi-stage board/skin (system_h / board_thermal) and HI6523
+     charger IC thermal current step-down with 2.0C recovery hysteresis.
+---
+diff --git a/drivers/leds/led-core.c b/drivers/leds/led-core.c
+--- a/drivers/leds/led-core.c
++++ b/drivers/leds/led-core.c
+@@ -190,7 +190,13 @@
+ 		   unsigned long *delay_on,
+ 		   unsigned long *delay_off)
+ {
++	unsigned long val_on = *delay_on;
++	unsigned long val_off = *delay_off;
++
+ 	led_stop_software_blink(led_cdev);
++
++	*delay_on = val_on;
++	*delay_off = val_off;
+ 
+ 	clear_bit(LED_BLINK_SW, &led_cdev->work_flags);
+ 	clear_bit(LED_BLINK_ONESHOT, &led_cdev->work_flags);
+diff --git a/include/linux/hisi/hisi_leds.h b/include/linux/hisi/hisi_leds.h
+--- a/include/linux/hisi/hisi_leds.h
++++ b/include/linux/hisi/hisi_leds.h
+@@ -90,6 +90,12 @@
+ 
+ 	struct led_classdev ldev;
+ 	struct led_status status;
++	unsigned long pause_lo;
++	unsigned long pause_hi;
++	unsigned long ramp_step_ms;
++	unsigned int start_idx;
++	unsigned int duty_peak;
++	bool hw_blink;
+ };
+ 
+ struct hisi_led_drv_data {
+diff --git a/drivers/leds/hisi_leds_spmi.c b/drivers/leds/hisi_leds_spmi.c
+--- a/drivers/leds/hisi_leds_spmi.c
++++ b/drivers/leds/hisi_leds_spmi.c
+@@ -119,6 +119,8 @@
+ 	hisi_led_reg_write(brightness_config->brightness_set, brightness_config->hisi_led_iset_address);
+ 	/* start_delay  */
+ 	hisi_led_reg_write(DR_START_DEL_512, brightness_config->hisi_led_start_address);
++	/* clear hardware fade when switching back to solid brightness */
++	hisi_led_reg_write(0x00, brightness_config->hisi_led_tim1_address);
+ 	/* set_on  */
+ 	hisi_led_reg_write(DR_DELAY_ON, brightness_config->hisi_led_tim_address);
+ 	/* enable */
+@@ -159,6 +161,7 @@
+ 
+ 	mutex_lock(&data->lock);
+ 
++	led->hw_blink = false;
+ 	led_config_get_current_setting(&hisi_leds);
+ 
+ 	switch (id) {
+@@ -226,6 +229,46 @@
+ 		return set_time;
+ }
+ 
++static void hisi_led_hw_blink_locked(struct hisi_led_data *led_dat,
++	unsigned long on_ms, unsigned long off_ms, bool fade)
++{
++	u8 id = led_dat->id;
++	u8 iset;
++	u8 set_time_on;
++	u8 set_time_off;
++	unsigned char dr_ctl;
++	unsigned char dr_out_ctl;
++
++	if (on_ms == 0) {
++		led_dat->hw_blink = false;
++		hisi_led_set_disable(id);
++		return;
++	}
++	if (led_dat->duty_peak > 0 && led_dat->duty_peak < 50)
++		iset = DR_BRIGHTNESS_HALF;
++	else
++		iset = hisi_leds.leds[id].each_maxdr_iset;
++
++	if (off_ms == 0) {
++		led_dat->hw_blink = false;
++		hisi_led_set_enable(iset, id);
++		return;
++	}
++
++	set_time_on = hisi_led_get_time(on_ms, DELAY_ON);
++	set_time_off = hisi_led_get_time(off_ms, DELAY_OFF);
++	dr_ctl = hisi_led_reg_read(hisi_leds.dr_led_ctrl) | (0x1 << id);
++	dr_out_ctl = hisi_led_reg_read(hisi_leds.dr_out_ctrl) & LED_OUT_CTRL_VAL(id);
++
++	hisi_led_reg_write(iset, hisi_leds.leds[id].dr_iset);
++	hisi_led_reg_write(0x00, hisi_leds.leds[id].dr_start_del);
++	hisi_led_reg_write(fade ? 0x22 : 0x00, hisi_leds.leds[id].dr_time_config1);
++	hisi_led_set_blink_reg_write(id, set_time_on | set_time_off);
++	hisi_led_reg_write(dr_ctl, hisi_leds.dr_led_ctrl);
++	hisi_led_reg_write(dr_out_ctl, hisi_leds.dr_out_ctrl);
++	led_dat->hw_blink = true;
++}
++
+ /* config of dr delay_on and delay_off registers */
+ static int hisi_led_set_blink(struct led_classdev *led_ldev,
+ 	unsigned long *delay_on, unsigned long *delay_off)
+@@ -237,8 +280,6 @@
+ 
+ 	u8 id = 0;
+ 	int ret = 0;
+-	u8 set_time_on = 0;
+-	u8 set_time_off = 0;
+ 
+ 	if (led_dat == NULL) {
+ 		pr_err("led set blink error\n");
+@@ -253,10 +294,7 @@
+ 	if ((id == HISI_LED0) || (id == HISI_LED1) || (id == HISI_LED2)) {
+ 		led_ldev->blink_delay_on =  *delay_on;
+ 		led_ldev->blink_delay_off = *delay_off;
+-
+-		set_time_on = hisi_led_get_time(*delay_on, DELAY_ON);
+-		set_time_off = hisi_led_get_time(*delay_off, DELAY_OFF);
+-		hisi_led_set_blink_reg_write(id, set_time_on | set_time_off);
++		hisi_led_hw_blink_locked(led_dat, *delay_on, *delay_off, false);
+ 		pr_info("[%s] id is %d, delay-on:%ld, delay-off:%ld\n",
+ 				__FUNCTION__, id, *delay_on, *delay_off);
+ 	} else {
+@@ -267,6 +305,233 @@
+ 	mutex_unlock(&data->lock);
+ 	return ret;
+ }
++
++static ssize_t hisi_led_blink_show(struct device *dev,
++	struct device_attribute *attr, char *buf)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++
++	return scnprintf(buf, PAGE_SIZE, "%d\n", led->hw_blink ? 1 : 0);
++}
++
++static ssize_t hisi_led_blink_store(struct device *dev,
++	struct device_attribute *attr, const char *buf, size_t size)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++	struct hisi_led_drv_data *data = hisi_led_pdata;
++	unsigned long enable = 0;
++	unsigned long on_ms;
++	unsigned long off_ms;
++	int ret;
++
++	ret = kstrtoul(buf, 0, &enable);
++	if (ret)
++		return ret;
++
++	mutex_lock(&data->lock);
++	if (!enable) {
++		if (led->hw_blink) {
++			led->hw_blink = false;
++			hisi_led_set_disable(led->id);
++		}
++	} else {
++		on_ms = led->pause_hi + 16UL * led->ramp_step_ms;
++		off_ms = led->pause_lo;
++		if (on_ms == 0)
++			on_ms = ldev->blink_delay_on ? ldev->blink_delay_on : 500UL;
++		if (off_ms == 0)
++			off_ms = ldev->blink_delay_off ? ldev->blink_delay_off : 2000UL;
++		hisi_led_hw_blink_locked(led, on_ms, off_ms, led->ramp_step_ms > 0);
++	}
++	mutex_unlock(&data->lock);
++	return size;
++}
++
++static ssize_t hisi_led_breath_store(struct device *dev,
++	struct device_attribute *attr, const char *buf, size_t size)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++	struct hisi_led_drv_data *data = hisi_led_pdata;
++	unsigned long enable = 0;
++	int ret;
++
++	ret = kstrtoul(buf, 0, &enable);
++	if (ret)
++		return ret;
++
++	mutex_lock(&data->lock);
++	if (!enable) {
++		if (led->hw_blink) {
++			led->hw_blink = false;
++			hisi_led_set_disable(led->id);
++		}
++	} else {
++		hisi_led_hw_blink_locked(led, 1000UL, 2000UL, true);
++	}
++	mutex_unlock(&data->lock);
++	return size;
++}
++
++static ssize_t hisi_led_pause_lo_show(struct device *dev,
++	struct device_attribute *attr, char *buf)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++
++	return scnprintf(buf, PAGE_SIZE, "%lu\n", led->pause_lo);
++}
++
++static ssize_t hisi_led_pause_lo_store(struct device *dev,
++	struct device_attribute *attr, const char *buf, size_t size)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++	unsigned long val = 0;
++	int ret = kstrtoul(buf, 0, &val);
++
++	if (ret)
++		return ret;
++	led->pause_lo = val;
++	return size;
++}
++
++static ssize_t hisi_led_pause_hi_show(struct device *dev,
++	struct device_attribute *attr, char *buf)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++
++	return scnprintf(buf, PAGE_SIZE, "%lu\n", led->pause_hi);
++}
++
++static ssize_t hisi_led_pause_hi_store(struct device *dev,
++	struct device_attribute *attr, const char *buf, size_t size)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++	unsigned long val = 0;
++	int ret = kstrtoul(buf, 0, &val);
++
++	if (ret)
++		return ret;
++	led->pause_hi = val;
++	return size;
++}
++
++static ssize_t hisi_led_ramp_step_ms_show(struct device *dev,
++	struct device_attribute *attr, char *buf)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++
++	return scnprintf(buf, PAGE_SIZE, "%lu\n", led->ramp_step_ms);
++}
++
++static ssize_t hisi_led_ramp_step_ms_store(struct device *dev,
++	struct device_attribute *attr, const char *buf, size_t size)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++	unsigned long val = 0;
++	int ret = kstrtoul(buf, 0, &val);
++
++	if (ret)
++		return ret;
++	led->ramp_step_ms = val;
++	return size;
++}
++
++static ssize_t hisi_led_start_idx_show(struct device *dev,
++	struct device_attribute *attr, char *buf)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++
++	return scnprintf(buf, PAGE_SIZE, "%u\n", led->start_idx);
++}
++
++static ssize_t hisi_led_start_idx_store(struct device *dev,
++	struct device_attribute *attr, const char *buf, size_t size)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++	unsigned int val = 0;
++	int ret = kstrtouint(buf, 0, &val);
++
++	if (ret)
++		return ret;
++	led->start_idx = val;
++	return size;
++}
++
++static ssize_t hisi_led_duty_pcts_show(struct device *dev,
++	struct device_attribute *attr, char *buf)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++
++	return scnprintf(buf, PAGE_SIZE, "%u\n", led->duty_peak);
++}
++
++static ssize_t hisi_led_duty_pcts_store(struct device *dev,
++	struct device_attribute *attr, const char *buf, size_t size)
++{
++	struct led_classdev *ldev = dev_get_drvdata(dev);
++	struct hisi_led_data *led = container_of(ldev, struct hisi_led_data, ldev);
++	unsigned int peak = 0;
++	unsigned int cur = 0;
++	bool have_digit = false;
++	size_t i;
++
++	for (i = 0; i < size && buf[i] != '\0'; i++) {
++		if (buf[i] >= '0' && buf[i] <= '9') {
++			cur = cur * 10U + (unsigned int)(buf[i] - '0');
++			if (cur > 100U)
++				cur = 100U;
++			have_digit = true;
++		} else {
++			if (have_digit && cur > peak)
++				peak = cur;
++			cur = 0;
++			have_digit = false;
++		}
++	}
++	if (have_digit && cur > peak)
++		peak = cur;
++	led->duty_peak = peak ? peak : 100U;
++	return size;
++}
++
++static DEVICE_ATTR(blink, 0664, hisi_led_blink_show, hisi_led_blink_store);
++static DEVICE_ATTR(breath, 0664, hisi_led_blink_show, hisi_led_breath_store);
++static DEVICE_ATTR(pause_lo, 0664, hisi_led_pause_lo_show, hisi_led_pause_lo_store);
++static DEVICE_ATTR(pause_hi, 0664, hisi_led_pause_hi_show, hisi_led_pause_hi_store);
++static DEVICE_ATTR(ramp_step_ms, 0664, hisi_led_ramp_step_ms_show, hisi_led_ramp_step_ms_store);
++static DEVICE_ATTR(start_idx, 0664, hisi_led_start_idx_show, hisi_led_start_idx_store);
++static DEVICE_ATTR(duty_pcts, 0664, hisi_led_duty_pcts_show, hisi_led_duty_pcts_store);
++
++static struct attribute *hisi_led_ext_attrs[] = {
++	&dev_attr_blink.attr,
++	&dev_attr_breath.attr,
++	&dev_attr_pause_lo.attr,
++	&dev_attr_pause_hi.attr,
++	&dev_attr_ramp_step_ms.attr,
++	&dev_attr_start_idx.attr,
++	&dev_attr_duty_pcts.attr,
++	NULL,
++};
++
++static const struct attribute_group hisi_led_ext_group = {
++	.attrs = hisi_led_ext_attrs,
++};
++
++static const struct attribute_group *hisi_led_ext_groups[] = {
++	&hisi_led_ext_group,
++	NULL,
++};
+ 
+ /* set brightness of dr3,4,5 lights*/
+ static void hisi_led_set_brightness(struct led_classdev *led_ldev,
+@@ -298,9 +563,11 @@
+ 		led->status.delay_off = pled->delay_off;
+ 		led->ldev.name = pled->name;
+ 		led->ldev.default_trigger = pled->default_trigger;
++		led->duty_peak = 100U;
+ 		led->ldev.max_brightness = LED_FULL;
+ 		led->ldev.blink_set = hisi_led_set_blink;
+ 		led->ldev.brightness_set = hisi_led_set_brightness;
++		led->ldev.groups = hisi_led_ext_groups;
+ 		//led->ldev.flags = LED_CORE_SUSPENDRESUME;
+ 
+ 		ret = led_classdev_register(&pdev->dev, &led->ldev);
+diff --git a/drivers/huawei_platform/power/charger/huawei_charger_power_interface.c b/drivers/huawei_platform/power/charger/huawei_charger_power_interface.c
+--- a/drivers/huawei_platform/power/charger/huawei_charger_power_interface.c
++++ b/drivers/huawei_platform/power/charger/huawei_charger_power_interface.c
+@@ -454,10 +454,9 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = power_if_operator_get(POWER_IF_OP_TYPE_LVC,
+-		POWER_IF_SYSFS_ENABLE_CHARGER, &lvc);
+-	if (ret)
+-		return ret;
++	if (power_if_operator_get(POWER_IF_OP_TYPE_LVC,
++		POWER_IF_SYSFS_ENABLE_CHARGER, &lvc))
++		lvc = 1;
+ 
+ 	return scnprintf(buf, PAGE_SIZE, "%u\n",
+ 		(dcp && lvc) ? 1 : 0);
+@@ -489,7 +488,7 @@
+ 	return count;
+ }
+ 
+-static DEVICE_ATTR(charging_control, 0640,
++static DEVICE_ATTR(charging_control, 0660,
+ 		   charging_control_show,
+ 		   charging_control_store);
+ 
+diff --git a/drivers/huawei_platform/power/charger/charger_ap/huawei_charger.c b/drivers/huawei_platform/power/charger/charger_ap/huawei_charger.c
+--- a/drivers/huawei_platform/power/charger/charger_ap/huawei_charger.c
++++ b/drivers/huawei_platform/power/charger/charger_ap/huawei_charger.c
+@@ -24,6 +24,7 @@
+ #include <linux/io.h>
+ #include <linux/gpio.h>
+ #include <linux/power_supply.h>
++#include <linux/thermal.h>
+ #include <linux/interrupt.h>
+ #include <linux/irq.h>
+ #include <linux/notifier.h>
+@@ -2352,6 +2353,74 @@
+ *  Parameters:   di:charge_device_info
+ *  return value:  NULL
+ **********************************************************/
++/*
++ * Stock EMUI 10 board/skin & HI6523 charger IC thermal charging protection
++ * complementing the kernel battery NTC JEITA curve (temp_para / segment_para)
++ * when proprietary userspace hwthermal daemon is absent on AOSP/LineageOS.
++ */
++static void schumann_apply_board_thermal_limit(struct charge_device_info *di)
++{
++	static int thl_stage;
++	static const unsigned int iin_caps[]  = { 0, 1400, 1000, 600, 300 };
++	static const unsigned int ichg_caps[] = { 0, 2800, 2000, 1200, 500 };
++	static const int enter_mc[] = { 0, 40000, 43000, 46000, 51000 };
++	static const int exit_mc[]  = { 0, 38000, 41000, 44000, 48500 };
++	struct thermal_zone_device *tz;
++	int temp = 0;
++	int board_mc = -1;
++	int chg_mc = -1;
++	int target_stage = thl_stage;
++	int s;
++
++	tz = thermal_zone_get_zone_by_name("system_h");
++	if (!IS_ERR(tz) && !thermal_zone_get_temp(tz, &temp) &&
++	    temp > 0 && temp < 120000)
++		board_mc = temp;
++
++	tz = thermal_zone_get_zone_by_name("board_thermal");
++	if (!IS_ERR(tz) && !thermal_zone_get_temp(tz, &temp) &&
++	    temp > board_mc && temp < 120000)
++		board_mc = temp;
++
++	tz = thermal_zone_get_zone_by_name("charger");
++	if (!IS_ERR(tz) && !thermal_zone_get_temp(tz, &temp) &&
++	    temp > 0 && temp < 125000)
++		chg_mc = temp;
++
++	if (board_mc < 0 && chg_mc < 0)
++		return;
++
++	if (board_mc >= 0) {
++		for (s = 4; s >= 1; s--) {
++			if (board_mc >= enter_mc[s]) {
++				if (s > target_stage)
++					target_stage = s;
++				break;
++			}
++		}
++		while (target_stage > 0 && board_mc < exit_mc[target_stage])
++			target_stage--;
++	}
++
++	if (chg_mc >= 72000 && target_stage < 2)
++		target_stage = 2;
++	else if (chg_mc >= 65000 && target_stage < 1)
++		target_stage = 1;
++
++	if (target_stage != thl_stage) {
++		hwlog_info("board_thermal stage %d -> %d (board=%d mC, chg=%d mC)\n",
++			   thl_stage, target_stage, board_mc, chg_mc);
++		thl_stage = target_stage;
++	}
++
++	if (thl_stage > 0) {
++		if (di->input_current > iin_caps[thl_stage])
++			di->input_current = iin_caps[thl_stage];
++		if (di->charge_current > ichg_caps[thl_stage])
++			di->charge_current = ichg_caps[thl_stage];
++	}
++}
++
+ static void charge_select_charging_current(struct charge_device_info *di)
+ {
+ 	static unsigned int first_in = 1;
+@@ -2482,6 +2551,8 @@
+ 				di->charge_current : di->sysfs_data.ichg_thl;
+ 			di->charge_current = di->charge_current < di->sysfs_data.ichg_rt ?
+ 				di->charge_current : di->sysfs_data.ichg_rt;
++
++			schumann_apply_board_thermal_limit(di);
+ 		}
+ 		/* if charger detected as weaksource, reset iuput current */
+ 		if (((di->charger_type != CHARGER_TYPE_FCP) &&

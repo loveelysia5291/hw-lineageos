@@ -1,2 +1,5 @@
-# Health/battery sysfs traversal during early init / charger trigger setup
+# Health/battery & Hisilicon PMIC vibrator transient trigger setup during early init
 r_dir_file(init, sysfs_hisi_battery)
+allow init sysfs_hisi_vibrator:dir r_dir_perms;
+allow init sysfs_hisi_vibrator:file { rw_file_perms setattr };
+allow init sysfs_hisi_vibrator:lnk_file r_file_perms;

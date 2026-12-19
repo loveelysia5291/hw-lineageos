@@ -1,9 +1,39 @@
 # Copyright (C) 2026 The LineageOS Project
 # SPDX-License-Identifier: Apache-2.0
 #
-# Kirin 980 (schumann) balanced VM watermarks (avoiding aggressive kswapd/zram
-# CPU thrashing while preventing 600+ ms ION direct-reclaim stalls) and offline
-# charger DDR devfreq power-save initialization.
+# Kirin 980 (schumann / SCM-W09) vendor initialization:
+# 1. Early-boot vibrator LED transient trigger setup under vendor_init (preventing
+#    SELinux Enforcing sysfs_hisi_vibrator init denial & vibrator HAL null-deref)
+# 2. LineageOS Charging Control & Display Color Mode / XCC RGB sysfs ownership
+# 3. Wi-Fi-only GNSS config sync (/data/vendor/gnss/gnss_config_hisi.xml) eliminating
+#    10-second cellular AGNSS timeout & msg queue overflow on dirty flashes
+# 4. Balanced VM watermarks & offline charger DDR devfreq power-save initialization
+# 5. Kirin 980 tri-cluster EAS & schedutil responsiveness optimization
+
+on early-boot
+    # Initialize Hisilicon PMIC vibrator transient LED trigger before HAL start
+    write /sys/class/leds/vibrator/trigger "transient"
+    chown system system /sys/class/leds/vibrator/trigger
+    chown system system /sys/class/leds/vibrator/activate
+    chown system system /sys/class/leds/vibrator/brightness
+    chown system system /sys/class/leds/vibrator/duration
+    chown system system /sys/class/leds/vibrator/state
+    chmod 0664 /sys/class/leds/vibrator/trigger
+    chmod 0664 /sys/class/leds/vibrator/activate
+    chmod 0664 /sys/class/leds/vibrator/brightness
+    chmod 0664 /sys/class/leds/vibrator/duration
+    chmod 0664 /sys/class/leds/vibrator/state
+
+    # Allow vendor.lineage.health-service.default (ChargingControl) to manage charging limit
+    chown system system /sys/class/hw_power/interface/charging_control
+    chmod 0660 /sys/class/hw_power/interface/charging_control
+
+    # Allow Display Color Mode (Standard sRGB 3D GMP vs Vivid) & XCC Color Temperature control
+    # (SELinux Enforcing restricts sysfs_livedisplay_tuneable strictly to authorized privileged/HAL domains)
+    chown system system /sys/devices/virtual/graphics/fb0/color_enhance
+    chown system system /sys/devices/virtual/graphics/fb0/rgb
+    chmod 0666 /sys/devices/virtual/graphics/fb0/color_enhance
+    chmod 0666 /sys/devices/virtual/graphics/fb0/rgb
 
 on post-fs-data
     # ~38 MiB order-0 free buffer headroom without waking kswapd excessively
@@ -11,12 +41,37 @@ on post-fs-data
     write /proc/sys/vm/watermark_scale_factor 50
     write /proc/sys/vm/extra_free_kbytes 12288
 
+    # Ensure /data/vendor/media has vendor_dolby_data_file label before dms-hal-1-0 initializes dax_sqlite3.db
+    mkdir /data/vendor/media 0770 media media
+    restorecon_recursive /data/vendor/media
+
+    # Ensure Wi-Fi-only SCM-W09 GNSS config (no cellular AGNSS/IMSI polling) is synced to /data
+    mkdir /data/vendor/gnss 0770 system system
+    copy /vendor/etc/gnss/config/gnss_config_hisi.xml /data/vendor/gnss/gnss_config_hisi.xml
+    chown gps system /data/vendor/gnss/gnss_config_hisi.xml
+    chmod 0660 /data/vendor/gnss/gnss_config_hisi.xml
+
 on charger
     write /sys/class/devfreq/ddrfreq/min_freq 0
     write /sys/class/devfreq/ddrfreq/max_freq 0
     write /sys/class/devfreq/ddrfreq_latency/min_freq 0
     write /sys/class/devfreq/ddrfreq_latency/max_freq 0
     class_start charger
+
+on property:sys.boot_completed=1
+    # Kirin 980 EAS & schedutil tuning for SurfaceFlinger/HWC & UI responsiveness
+    write /dev/stune/foreground/schedtune.prefer_idle 1
+    write /dev/stune/foreground/schedtune.boost 5
+    write /dev/stune/top-app/schedtune.prefer_idle 1
+    write /dev/stune/top-app/schedtune.boost 10
+    write /sys/kernel/eas/capacity_margin 1600:1280:1280
+    write /sys/kernel/eas/up_migration_util_filter 18
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/min_sample_time 29000
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/fast_ramp_up 1
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/fast_ramp_up 1
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/above_hispeed_delay 19000:2304000:39000:2420000:19000
+    write /sys/devices/system/cpu/cpu6/core_ctl/task_thres 2
+    write /sys/devices/system/cpu/cpu6/core_ctl/open_thres 45
 
 # Persistent toggle for Wi-Fi behavior during screen-off sleep (default in kernel: Y / always stay connected)
 on property:persist.vendor.wifi.keep_on_in_sleep=0

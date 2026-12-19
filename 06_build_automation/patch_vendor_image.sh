@@ -109,6 +109,15 @@ chown 0:0 "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc"
 chmod 0644 "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc"
 set_xattr "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc" "u:object_r:vendor_configs_file:s0"
 
+echo "==> [1b/6] Installing Kirin 980 EAS/cpuset task_profiles.json & powerhint.json overrides"
+for cfg_json in task_profiles.json powerhint.json; do
+    cp -f "${REPO_ROOT}/03_device_huawei_schumann/overrides/etc/${cfg_json}" \
+        "${MNT_DIR}/etc/${cfg_json}"
+    chown 0:0 "${MNT_DIR}/etc/${cfg_json}"
+    chmod 0644 "${MNT_DIR}/etc/${cfg_json}"
+    set_xattr "${MNT_DIR}/etc/${cfg_json}" "u:object_r:vendor_configs_file:s0"
+done
+
 echo "==> [2/6] Fixing broken vendor init services & Android 17 fstab ext4 contextmount flags"
 for rc_file in "${MNT_DIR}"/etc/init/hw/init.*.rc; do
     [[ -f "${rc_file}" ]] || continue
@@ -153,6 +162,85 @@ if [[ -f "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc" ]]; then
     set_xattr "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc" "u:object_r:vendor_configs_file:s0"
 fi
 
+# Promote HWComposer (composer@2.2-service) out of cpus=0-3 little-core trap into HighPerformance (0-7)
+HWC_RC="${MNT_DIR}/etc/init/android.hardware.graphics.composer@2.2-service.rc"
+if [[ -f "${HWC_RC}" ]]; then
+    sed -i 's/^[[:space:]]*task_profiles[[:space:]]\+ServiceCapacityLow$/    task_profiles HighPerformance/' "${HWC_RC}"
+    chown 0:0 "${HWC_RC}"
+    chmod 0644 "${HWC_RC}"
+    set_xattr "${HWC_RC}" "u:object_r:vendor_configs_file:s0"
+fi
+
+# Confine lockscreen fingerprint polling daemon to A55 efficiency cluster (ServiceCapacityLow) instead of 2.6 GHz big cores
+FP_RC="${MNT_DIR}/etc/init/vendor.huawei.hardware.biometrics.fingerprint@2.1-service.rc"
+if [[ -f "${FP_RC}" ]]; then
+    python3 - "${FP_RC}" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+if re.search(r"^[ \t]*writepid[ \t]+", txt, flags=re.M):
+    txt = re.sub(r"^[ \t]*writepid[ \t]+[^\n]*", "    task_profiles ServiceCapacityLow", txt, flags=re.M)
+elif "task_profiles" not in txt:
+    txt = txt.rstrip() + "\n    task_profiles ServiceCapacityLow\n"
+open(p, "w", encoding="utf-8", newline="\n").write(txt)
+PY
+    chown 0:0 "${FP_RC}"
+    chmod 0644 "${FP_RC}"
+    set_xattr "${FP_RC}" "u:object_r:vendor_configs_file:s0"
+fi
+
+# Apply official 9V FCP/PD default protection & synchronized EAS/schedutil/core_ctl tuning in init.kirin980.rc
+if [[ -f "${MNT_DIR}/etc/init/hw/init.kirin980.rc" ]]; then
+    python3 - "${MNT_DIR}/etc/init/hw/init.kirin980.rc" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+# Keep adaptor_voltage root-only (0640) so LineageOS FastCharge HAL reports supportedModes=0 (STATUS_OK)
+# and never resets official 9V/2A 18W FCP/USB-PD charging down to 5V on clean installs
+txt = re.sub(r"^[ \t]*(?:chmod|chown)[ \t]+[^\n]*/adaptor_voltage[ \t]*\n?", "", txt, flags=re.M)
+# Synchronize boot_completed EAS, schedutil, and big-cluster core_ctl responsiveness tunables
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu0/cpufreq/schedutil/min_sample_time[ \t]+)59000",
+    r"\g<1>29000",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu4/cpufreq/schedutil/fast_ramp_up[ \t]+)0",
+    r"\g<1>1",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu6/cpufreq/schedutil/fast_ramp_up[ \t]+)0",
+    r"\g<1>1",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu6/cpufreq/schedutil/above_hispeed_delay[ \t]+)19000:2304000:79000:2420000:39000",
+    r"\g<1>19000:2304000:39000:2420000:19000",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/kernel/eas/capacity_margin[ \t]+)1560:1280:1280",
+    r"\g<1>1600:1280:1280",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu6/core_ctl/task_thres[ \t]+)4",
+    r"\g<1>2",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu6/core_ctl/open_thres[ \t]+)80",
+    r"\g<1>45",
+    txt,
+)
+open(p, "w", encoding="utf-8", newline="\n").write(txt)
+PY
+    chown 0:0 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
+    chmod 0644 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
+    set_xattr "${MNT_DIR}/etc/init/hw/init.kirin980.rc" "u:object_r:vendor_configs_file:s0"
+fi
+
 if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
     # Remove Android-9-era read-only `context=u:object_r:*_data_file:s0` mount options on rw ext4 partitions
     # (/splash2, /sec_storage, /mnt/hisee_fs use native ext4 xattrs + immediate `on fs` restorecon_recursive in Enforcing)
@@ -174,7 +262,9 @@ if "restorecon_recursive /sec_storage" not in txt:
         count=1,
         flags=re.M,
     )
-    open(p, "w", encoding="utf-8", newline="\n").write(txt)
+# `init.svc.console` is `init_service_status_prop` (forbidden for `vendor_init` in Enforcing)
+txt = re.sub(r"^[ \t]*setprop[ \t]+init\.svc\.console[ \t]+stopped[ \t]*\n?", "", txt, flags=re.M)
+open(p, "w", encoding="utf-8", newline="\n").write(txt)
 PY
         chown 0:0 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
         chmod 0644 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
@@ -211,10 +301,57 @@ if [[ -f "${MNT_DIR}/build.prop" ]]; then
     else
         printf "\nro.surface_flinger.running_without_sync_framework=false\n" >> "${MNT_DIR}/build.prop"
     fi
-    if grep -q "^sys\.brightness\.disable_gamma_conversion=" "${MNT_DIR}/build.prop"; then
-        sed -i 's/^sys\.brightness\.disable_gamma_conversion=.*/sys.brightness.disable_gamma_conversion=true/' "${MNT_DIR}/build.prop"
+    if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
+        # Core-domain properties cannot be set by vendor_init under Treble SELinux Enforcing;
+        # strip them from /vendor/build.prop and hand them off to /system_ext/etc/build.prop.
+        python3 - "${MNT_DIR}/build.prop" "${VENDOR_RELOCATED_PROPS_OUT:-}" <<'PY'
+import sys
+
+build_prop_path = sys.argv[1]
+reloc_out_path = sys.argv[2]
+core_only_keys = {
+    "ro.config.hiaiversion",
+    "persist.sys.bt.esco_transport_unit_size",
+    "sys.brightness.disable_gamma_conversion",
+    "ro.audio.monitorRotation",
+    "persist.vendor.recovery_update",
+    "ro.fastbootd.available",
+    "ro.hwui.render_ahead",
+    "ro.recovery.ui.blank_unblank_on_init",
+    "ro.netflix.bsp_rev",
+}
+relocated = {
+    "sys.brightness.disable_gamma_conversion": "true",
+    "ro.audio.monitorRotation": "true",
+}
+kept = []
+for raw_line in open(build_prop_path, "r", encoding="utf-8", errors="surrogateescape"):
+    s = raw_line.rstrip("\r\n")
+    if "=" in s and not s.lstrip().startswith("#"):
+        k, v = s.split("=", 1)
+        if k in core_only_keys:
+            if k not in ("sys.brightness.disable_gamma_conversion", "ro.audio.monitorRotation"):
+                relocated[k] = v
+            continue
+    kept.append(s)
+with open(build_prop_path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as fp:
+    fp.write("\n".join(kept) + "\n")
+if reloc_out_path:
+    with open(reloc_out_path, "w", encoding="utf-8", newline="\n") as fp:
+        for k, v in relocated.items():
+            fp.write(f"{k}={v}\n")
+PY
     else
-        printf "sys.brightness.disable_gamma_conversion=true\n" >> "${MNT_DIR}/build.prop"
+        if grep -q "^sys\.brightness\.disable_gamma_conversion=" "${MNT_DIR}/build.prop"; then
+            sed -i 's/^sys\.brightness\.disable_gamma_conversion=.*/sys.brightness.disable_gamma_conversion=true/' "${MNT_DIR}/build.prop"
+        else
+            printf "sys.brightness.disable_gamma_conversion=true\n" >> "${MNT_DIR}/build.prop"
+        fi
+        if grep -q "^ro\.audio\.monitorRotation=" "${MNT_DIR}/build.prop"; then
+            sed -i 's/^ro\.audio\.monitorRotation=.*/ro.audio.monitorRotation=true/' "${MNT_DIR}/build.prop"
+        else
+            printf "ro.audio.monitorRotation=true\n" >> "${MNT_DIR}/build.prop"
+        fi
     fi
     if grep -q "^ro\.hardware\.fingerprint=" "${MNT_DIR}/build.prop"; then
         sed -i 's/^ro\.hardware\.fingerprint=.*/ro.hardware.fingerprint=schumann/' "${MNT_DIR}/build.prop"
@@ -230,6 +367,100 @@ bash "${SCRIPT_DIR}/build_fingerprint_shim.sh" "${MNT_DIR}/lib64/hw/fingerprint.
 chown 0:0 "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
 chmod 0644 "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
 set_xattr "${MNT_DIR}/lib64/hw/fingerprint.schumann.so" "u:object_r:vendor_file:s0"
+
+echo "==> [4c/6] Enabling ODM Dolby Atmos DAP effect & fixing Wi-Fi-only SCM-W09 GNSS cellular AGNSS timeout"
+if [[ -f "${MNT_DIR}/etc/audio_effects.xml" ]]; then
+    python3 - "${MNT_DIR}/etc/audio_effects.xml" <<'PY'
+import sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+if 'name="dap"' not in txt:
+    txt = txt.replace(
+        "<libraries>\n",
+        '<libraries>\n        <library name="dap" path="libswdap.so"/>\n',
+        1,
+    )
+    txt = txt.replace(
+        "<effects>\n",
+        '<effects>\n        <effect name="dap" library="dap" uuid="9d4921da-8225-4f29-aefa-39537a04bcaa"/>\n',
+        1,
+    )
+    open(p, "w", encoding="utf-8", newline="\n").write(txt)
+PY
+    chown 0:0 "${MNT_DIR}/etc/audio_effects.xml"
+    chmod 0644 "${MNT_DIR}/etc/audio_effects.xml"
+    set_xattr "${MNT_DIR}/etc/audio_effects.xml" "u:object_r:vendor_configs_file:s0"
+fi
+mkdir -p "${MNT_DIR}/lib64/soundfx"
+ln -sfn /odm/lib64/soundfx/libswdap.so "${MNT_DIR}/lib64/soundfx/libswdap.so"
+chown -h 0:0 "${MNT_DIR}/lib64/soundfx/libswdap.so"
+if command -v setfattr >/dev/null 2>&1; then
+    setfattr -h -n security.selinux -v "u:object_r:vendor_file:s0" "${MNT_DIR}/lib64/soundfx/libswdap.so"
+else
+    python3 -c 'import os, sys; os.setxattr(sys.argv[1], b"security.selinux", b"u:object_r:vendor_file:s0\x00", follow_symlinks=False)' "${MNT_DIR}/lib64/soundfx/libswdap.so"
+fi
+
+if [[ -f "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml" ]]; then
+    python3 - "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+subs = [
+    (r'<rmdl_mode\s+value="1"\s*/>', '<rmdl_mode value="0" />'),
+    (r'<onoffmode\s+value="1110"\s*/>', '<onoffmode value="0000" />'),
+    (r'<agps_msa>1</agps_msa>', '<agps_msa>0</agps_msa>'),
+    (r'<agps_msb>1</agps_msb>', '<agps_msb>0</agps_msb>'),
+    (r'<ecid>1</ecid>', '<ecid>0</ecid>'),
+    (r'<otdoa>1</otdoa>', '<otdoa>0</otdoa>'),
+    (r'<ganssext>1</ganssext>', '<ganssext>0</ganssext>'),
+    (r'<pref_postech>agps_msb</pref_postech>', '<pref_postech>autogps</pref_postech>'),
+    (r'<gsm>1</gsm>', '<gsm>0</gsm>'),
+    (r'<wcdma>1</wcdma>', '<wcdma>0</wcdma>'),
+    (r'<lte>1</lte>', '<lte>0</lte>'),
+    (r'<msisdn>1</msisdn>', '<msisdn>0</msisdn>'),
+    (r'<imsi>1</imsi>', '<imsi>0</imsi>'),
+    (r'<pref_setid>imsi</pref_setid>', '<pref_setid>ipaddress</pref_setid>'),
+]
+for pat, rep in subs:
+    txt = re.sub(pat, rep, txt)
+open(p, "w", encoding="utf-8", newline="\n").write(txt)
+PY
+    chown 0:0 "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml"
+    chmod 0644 "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml"
+    set_xattr "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml" "u:object_r:vendor_configs_file:s0"
+fi
+
+if [[ -f "${MNT_DIR}/etc/gnss/gnss_lss_thirdparty.conf" ]]; then
+    sed -i -E 's/^RMD_DL_(GSM|WCDMA|TD_SCDMA|LTE|CDMA)=true/RMD_DL_\1=false/' \
+        "${MNT_DIR}/etc/gnss/gnss_lss_thirdparty.conf"
+    chown 0:0 "${MNT_DIR}/etc/gnss/gnss_lss_thirdparty.conf"
+    chmod 0644 "${MNT_DIR}/etc/gnss/gnss_lss_thirdparty.conf"
+    set_xattr "${MNT_DIR}/etc/gnss/gnss_lss_thirdparty.conf" "u:object_r:vendor_configs_file:s0"
+fi
+
+if [[ -f "${MNT_DIR}/bin/hignss_1103" ]]; then
+    python3 - "${MNT_DIR}/bin/hignss_1103" <<'PY'
+import sys
+p = sys.argv[1]
+data = bytearray(open(p, "rb").read())
+changed = False
+# In SETINFO ProcessThreadProc: replace both 10s timed cellular polls (0x2d09e0 simt & 0x2d0fd0 0x1005 roaming)
+# `mov w1, #0x2710` (01e28452) with infinite blocking `mov w1, #-1` (01008012) on Wi-Fi-only SCM-W09
+for off in (0x2d09e0, 0x2d0fd0):
+    if data[off:off+4] == bytes.fromhex("01e28452"):
+        data[off:off+4] = bytes.fromhex("01008012")
+        changed = True
+        print(f"[hignss] Patched 0x{off:x} 10s cellular poll -> blocking sem_wait (-1)")
+    elif data[off:off+4] == bytes.fromhex("01008012"):
+        print(f"[hignss] 0x{off:x} already patched")
+if changed:
+    open(p, "wb").write(data)
+PY
+    chown 0:2000 "${MNT_DIR}/bin/hignss_1103"
+    chmod 0755 "${MNT_DIR}/bin/hignss_1103"
+    set_xattr "${MNT_DIR}/bin/hignss_1103" "u:object_r:hi110x_daemon_exec:s0"
+fi
+
 python3 "${SCRIPT_DIR}/patch_build_props.py" "${MNT_DIR}" "u:object_r:vendor_file:s0"
 
 if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
@@ -244,11 +475,15 @@ if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
     set_xattr "${MNT_DIR}/etc/selinux/vendor_sepolicy.cil" "u:object_r:vendor_configs_file:s0"
     set_xattr "${MNT_DIR}/etc/selinux/vendor_file_contexts" "u:object_r:file_contexts_file:s0"
     set_xattr "${MNT_DIR}/etc/selinux/vendor_property_contexts" "u:object_r:vendor_configs_file:s0"
-    if [[ -f "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts" ]]; then
-        chown 0:0 "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts"
-        chmod 0644 "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts"
-        set_xattr "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts" "u:object_r:vendor_configs_file:s0"
-    fi
+    for ctx_f in \
+        "${MNT_DIR}/etc/selinux/vendor_hwservice_contexts" \
+        "${MNT_DIR}/etc/selinux/vndservice_contexts"; do
+        if [[ -f "${ctx_f}" ]]; then
+            chown 0:0 "${ctx_f}"
+            chmod 0644 "${ctx_f}"
+            set_xattr "${ctx_f}" "u:object_r:vendor_configs_file:s0"
+        fi
+    done
 else
     echo "==> [5/6] Permissive mode: keeping stock /vendor/etc/selinux policy intact"
 fi
@@ -269,9 +504,9 @@ if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
         echo "  labeled powerct -> vendor_powerct_exec"
     fi
 
-    if [[ -f "${MNT_DIR}/bin/gpu_bpf_compat" ]]; then
-        set_xattr "${MNT_DIR}/bin/gpu_bpf_compat" "u:object_r:vendor_gpu_bpf_compat_exec:s0"
-        echo "  labeled gpu_bpf_compat -> vendor_gpu_bpf_compat_exec"
+    if [[ "${RELOCATE_GPU_BPF_COMPAT:-0}" == "1" ]]; then
+        rm -f "${MNT_DIR}/etc/init/gpu_bpf_compat.rc" "${MNT_DIR}/bin/gpu_bpf_compat"
+        echo "  removed legacy vendor gpu_bpf_compat (relocated to /system_ext under bpfloader)"
     fi
 fi
 

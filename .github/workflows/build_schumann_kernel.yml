@@ -36,7 +36,11 @@ jobs:
       - name: Free runner disk space for ROM repack + kernel build
         if: ${{ startsWith(github.event.inputs.build_mode, 'full_rom') }}
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/lib/android/sdk/ndk \
+            /usr/local/lib/android/sdk/system-images \
+            /usr/local/lib/android/sdk/emulator \
+            /usr/local/lib/android/sdk/cmake || true
           df -h
 
       - name: Install build, SELinux CIL compiler (secilc), & Android image repack dependencies
@@ -130,8 +134,9 @@ jobs:
             export KERNEL_SELINUX_MODE="permissive"
           fi
           ./06_build_automation/build_kernel_uniloader.sh "${{ steps.source.outputs.source_path }}"
-          chmod +x 06_build_automation/build_fingerprint_shim.sh
+          chmod +x 06_build_automation/build_fingerprint_shim.sh 06_build_automation/build_huawei_dolby_apk.sh
           ./06_build_automation/build_fingerprint_shim.sh out/fingerprint.schumann.so
+          ./06_build_automation/build_huawei_dolby_apk.sh out/HuaweiDolbyAtmos.apk
 
       - name: Repack & OTA-sign full flashable ROM .zip
         if: ${{ startsWith(github.event.inputs.build_mode, 'full_rom') }}
@@ -183,6 +188,7 @@ jobs:
             out/kernel_schumann_enforcing.img \
             out/kernel_schumann_permissive.img \
             out/fingerprint.schumann.so \
+            out/HuaweiDolbyAtmos.apk \
             out/lineage-24.0-schumann-ENFORCING-FIXED.zip \
             out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip; do
             [[ -f "${f}" ]] && ASSETS+=("${f}")
@@ -196,4 +202,4 @@ jobs:
           gh release create "${TAG}" "${ASSETS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "LineageOS 24 Schumann (SCM-W09) Signed ${MODE_LABEL} Firmware (#${GITHUB_RUN_NUMBER} - ${BUILD_MODE})" \
-            --notes "Mode: ${BUILD_MODE} (${MODE_LABEL}) | Whole-file PKCS#7 OTA-signed LineageOS 24 ROM + kernel_schumann_${MODE_LABEL,,}.img built from Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT, Hi1103 WoWLAN screen-off keep-alive + ARP offload, stock chargereboot offline charging animation with minui backlight, BOE DVT2 / INX DTO sync, factory 3D GMP color calibration, 3-500 nits 0-10% smooth exponential brightness curve (0.00000000-1.00000000 DisplayDeviceConfig compliant), authentic EMUI 10 C636 HWSCM stock fingerprint + API 28 shipping level (native Google Play certification), kernel f_mtp first-read race fix + Google standard 18d1:4ee7 USB ConfigFS (Charge Only default, reliable MTP/PTP), CAP_CHECKPOINT_RESTORE, open-source fingerprint.schumann.so HAL filter (eliminates spurious ACQUIRED_TOO_FAST lockscreen prompt), and screen-off wakeup-capable fingerprint IRQ guard with post-capture TA convergence backoff."
+            --notes "Mode: ${BUILD_MODE} (${MODE_LABEL}) | Whole-file PKCS#7 OTA-signed LineageOS 24 ROM + kernel_schumann_${MODE_LABEL,,}.img built from Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT, authentic Huawei /odm + Hi6405 DSP Dolby Atmos engine with 1:1 EMUI-style Traditional Chinese Settings UI & Quick Settings Tile (HuaweiDolbyAtmos.apk: Smart/Movie/Music, Intelligent EQ, 10-band Custom GEQ, Speaker/Headphone independent profiles), 4-speaker Harman Kardon stereo auto-rotation (Hi6405 DSP 0xdd99 + ro.audio.monitorRotation=true), Display Color Mode (Standard sRGB 3D GMP vs Vivid Wide Gamut) & 12-bit XCC Color Temperature Settings UI, display-aware low-power 24/7 screen-off fingerprint unlock (fb_blank POLLPRI + zero freeze thrashing), Wi-Fi-only SCM-W09 GNSS/BFGX standby silence, Kirin 980 EAS/schedutil/core_ctl + task_profiles.json (SurfaceFlinger/HWC 0-7 cpuset) & powerhint.json optimization, official 9V/2A 18W FCP/USB-PD charging curve with multi-stage thermal protection & LineageOS ChargingControl, HI6421V700 SPMI PMIC hardware LED blink & breath, SELinux Enforcing PMIC vibrator support, Hi1103 WoWLAN screen-off keep-alive, stock chargereboot animation, 3-500 nits exponential brightness curve, authentic EMUI 10 C636 HWSCM stock fingerprint (native Google Play certification), and reliable USB ConfigFS MTP/PTP."

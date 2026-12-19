@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Sat, 19 Dec 2026 15:30:00 +0800
+Subject: [PATCH 11/11] display: expose Standard/Vivid 3D GMP color_enhance & XCC rgb; quiet BFGX 1Hz spam
+
+1. Expose /sys/devices/virtual/graphics/fb0/color_enhance (0 = Standard sRGB
+   using Huawei's factory BOE DVT2 / Innolux 17x17x17 36-bit 3D GMP LUT;
+   1 = Vivid wide native panel gamut) and /sys/devices/virtual/graphics/fb0/rgb
+   ("R G B" 2048..32768 hardware 12-bit XCC color temperature matrix),
+   matching vendor_sepolicy.cil sysfs_livedisplay_tuneable labels and
+   persisting across display blank/unblank cycles.
+2. Downgrade Hi1103 BFGX 1 Hz bfgx_recv_heartbeat() log from PS_PRINT_INFO
+   to PS_PRINT_DBG to eliminate 86,400/day kernel log buffer wakeups.
+---
+diff --git a/drivers/connectivity/hi11xx/hi1103/bfgx/bfgx_platform_msg_handle.c b/drivers/connectivity/hi11xx/hi1103/bfgx/bfgx_platform_msg_handle.c
+--- a/drivers/connectivity/hi11xx/hi1103/bfgx/bfgx_platform_msg_handle.c
++++ b/drivers/connectivity/hi11xx/hi1103/bfgx/bfgx_platform_msg_handle.c
+@@ -415,7 +415,7 @@
+ 
+     syschar = *buf_ptr;
+ 
+-    PS_PRINT_INFO("%ds,tty_tx=%d,tty_rx=%d,uart_tx=%d,uart_rx=%d\n",
++    PS_PRINT_DBG("%ds,tty_tx=%d,tty_rx=%d,uart_tx=%d,uart_rx=%d\n",
+                   syschar - SYS_INF_HEARTBEAT_CMD_BASE - 1, ps_uart_state_cur_etc(STATE_TTY_TX),
+                   ps_uart_state_cur_etc(STATE_TTY_RX), ps_uart_state_cur_etc(STATE_UART_TX),
+                   ps_uart_state_cur_etc(STATE_UART_RX));
+diff --git a/drivers/video/fbdev/hisi/dss/hisi_display_effect_dssv501.c b/drivers/video/fbdev/hisi/dss/hisi_display_effect_dssv501.c
+--- a/drivers/video/fbdev/hisi/dss/hisi_display_effect_dssv501.c
++++ b/drivers/video/fbdev/hisi/dss/hisi_display_effect_dssv501.c
+@@ -11,6 +11,7 @@
+  *
+  */
+ #include "hisi_display_effect.h"
++extern int g_schumann_color_enhance;
+ #include "hisi_fb.h"
+ #include <linux/fb.h>
+ #include "global_ddr_map.h"
+@@ -5004,7 +5005,7 @@
+ 			set_reg(gmp_base + GMP_LUT_SEL, (~(gmp_lut_sel & 0x1)) & 0x1, 1, 0);
+ 			hisifd->gmp_last_lut_sel = gmp_lut_sel;
+ 			if (has_panel_gmp)
+-				set_reg(gmp_base + GMP_EN, 0x1, 1, 0);
++				set_reg(gmp_base + GMP_EN, g_schumann_color_enhance ? 0x0 : 0x1, 1, 0);
+ 		}
+ 
+ 		hisifd->gmp_online_set_reg_count++;
+diff --git a/drivers/video/fbdev/hisi/dss/hisi_dpe_utils_dssv501.c b/drivers/video/fbdev/hisi/dss/hisi_dpe_utils_dssv501.c
+--- a/drivers/video/fbdev/hisi/dss/hisi_dpe_utils_dssv501.c
++++ b/drivers/video/fbdev/hisi/dss/hisi_dpe_utils_dssv501.c
+@@ -23,6 +23,7 @@
+ static unsigned  int g_acm_State = 0;
+ static unsigned  int g_gmp_State = 0;
+ static unsigned int g_led_rg_csc_value[9];
++int g_schumann_color_enhance = 0;
+ static unsigned int g_is_led_rg_csc_set;
+ unsigned int g_led_rg_para1 = 7;
+ unsigned int g_led_rg_para2 = 30983;
+@@ -2661,9 +2662,9 @@
+ 
+ 				gmp_lut_sel = (uint32_t)inp32(gmp_base + GMP_LUT_SEL);
+ 				set_reg(gmp_base + GMP_LUT_SEL, (~(gmp_lut_sel & 0x1)) & 0x1, 1, 0);
+-				/* Enable hardware 3D GMP immediately when panel provides a calibrated non-identity 3D LUT */
++				/* Enable hardware 3D GMP in Standard sRGB mode (color_enhance == 0); bypass in Vivid mode */
+ 				set_reg(gmp_base + GMP_EN,
+-					(pinfo->gmp_lut_table_low32bit[1] != 0x00000100U) ? 0x1 : 0x0, 1, 0);
++					(!g_schumann_color_enhance && pinfo->gmp_lut_table_low32bit[1] != 0x00000100U) ? 0x1 : 0x0, 1, 0);
+ 			}
+ 		}
+ 		HISI_FB_INFO("[effect] gmp enable=%d, lut_sel=%d, update_flag=%d, updated=%d, copy_status=%d\n", \
+diff --git a/drivers/video/fbdev/hisi/dss/hisi_fb_utils.c b/drivers/video/fbdev/hisi/dss/hisi_fb_utils.c
+--- a/drivers/video/fbdev/hisi/dss/hisi_fb_utils.c
++++ b/drivers/video/fbdev/hisi/dss/hisi_fb_utils.c
+@@ -4809,6 +4809,101 @@
+ static DEVICE_ATTR(lcd_fps_scence, (S_IRUGO|S_IWUSR), hisifb_lcd_fps_scence_show, hisifb_lcd_fps_scence_store);
+ static DEVICE_ATTR(alpm_function, 0644, hisi_alpm_function_show, hisi_alpm_function_store);
+ static DEVICE_ATTR(alpm_setting, 0644, NULL, hisi_alpm_setting_store);
++
++extern int g_schumann_color_enhance;
++static unsigned int g_schumann_rgb[3] = { 32768, 32768, 32768 };
++
++static ssize_t hisifb_color_enhance_show(struct device *dev,
++	struct device_attribute *attr, char *buf)
++{
++	if (!buf)
++		return -EINVAL;
++	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(g_schumann_color_enhance));
++}
++
++static ssize_t hisifb_color_enhance_store(struct device *dev,
++	struct device_attribute *attr, const char *buf, size_t count)
++{
++	struct fb_info *fbi = NULL;
++	struct hisi_fb_data_type *hisifd = NULL;
++	int val = 0;
++
++	if (!dev || !buf)
++		return -EINVAL;
++	if (kstrtoint(buf, 0, &val) < 0)
++		return -EINVAL;
++	val = (val != 0) ? 1 : 0;
++
++	fbi = dev_get_drvdata(dev);
++	if (!fbi || !fbi->par)
++		return -EINVAL;
++	hisifd = (struct hisi_fb_data_type *)fbi->par;
++
++	down(&hisifd->blank_sem);
++	WRITE_ONCE(g_schumann_color_enhance, val);
++	if (hisifd->panel_power_on && hisifd->dss_base &&
++		hisifd->panel_info.gmp_support == 1) {
++		bool has_gmp = (hisifd->panel_info.gmp_lut_table_len == 4913U &&
++			hisifd->panel_info.gmp_lut_table_low32bit &&
++			hisifd->panel_info.gmp_lut_table_low32bit[1] != 0x00000100U);
++		hisifb_activate_vsync(hisifd);
++		set_reg(hisifd->dss_base + DSS_DPP_GMP_OFFSET + GMP_EN,
++			(!val && has_gmp) ? 0x1 : 0x0, 1, 0);
++		hisifb_deactivate_vsync(hisifd);
++	}
++	up(&hisifd->blank_sem);
++	return (ssize_t)count;
++}
++
++static ssize_t hisifb_rgb_show(struct device *dev,
++	struct device_attribute *attr, char *buf)
++{
++	if (!buf)
++		return -EINVAL;
++	return scnprintf(buf, PAGE_SIZE, "%u %u %u\n",
++		g_schumann_rgb[0], g_schumann_rgb[1], g_schumann_rgb[2]);
++}
++
++static ssize_t hisifb_rgb_store(struct device *dev,
++	struct device_attribute *attr, const char *buf, size_t count)
++{
++	struct fb_info *fbi = NULL;
++	struct hisi_fb_data_type *hisifd = NULL;
++	unsigned int r = 32768, g = 32768, b = 32768;
++	unsigned int csc[9] = { 0 };
++
++	if (!dev || !buf)
++		return -EINVAL;
++	if (sscanf(buf, "%u %u %u", &r, &g, &b) != 3)
++		return -EINVAL;
++	if (r < 2048U || r > 32768U || g < 2048U || g > 32768U ||
++		b < 2048U || b > 32768U)
++		return -EINVAL;
++
++	fbi = dev_get_drvdata(dev);
++	if (!fbi || !fbi->par)
++		return -EINVAL;
++	hisifd = (struct hisi_fb_data_type *)fbi->par;
++
++	down(&hisifd->blank_sem);
++	g_schumann_rgb[0] = r;
++	g_schumann_rgb[1] = g;
++	g_schumann_rgb[2] = b;
++	csc[0] = r;
++	csc[4] = g;
++	csc[8] = b;
++	dpe_store_led_rg_ct_cscValue(csc);
++	if (hisifd->panel_power_on && hisifd->dss_base) {
++		hisifb_activate_vsync(hisifd);
++		dpe_set_led_rg_ct_cscValue(hisifd);
++		hisifb_deactivate_vsync(hisifd);
++	}
++	up(&hisifd->blank_sem);
++	return (ssize_t)count;
++}
++
++static DEVICE_ATTR(color_enhance, 0664, hisifb_color_enhance_show, hisifb_color_enhance_store);
++static DEVICE_ATTR(rgb, 0664, hisifb_rgb_show, hisifb_rgb_store);
+ /*lint +e665, +e514, +e84, +e866, +e886, +e846, +e778*/
+ 
+ void hisifb_sysfs_attrs_add(struct hisi_fb_data_type *hisifd)
+@@ -4826,6 +4921,8 @@
+ 			hisifd->sysfs_attrs_append_fnc(hisifd, &dev_attr_panel_mode_switch.attr);
+ #endif
+ 			hisifd->sysfs_attrs_append_fnc(hisifd, &dev_attr_check_lcd_status.attr);
++			hisifd->sysfs_attrs_append_fnc(hisifd, &dev_attr_color_enhance.attr);
++			hisifd->sysfs_attrs_append_fnc(hisifd, &dev_attr_rgb.attr);
+ 		}
+ 	}
+ 

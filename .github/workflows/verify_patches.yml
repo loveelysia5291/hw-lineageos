@@ -26,16 +26,22 @@ jobs:
 
       - name: Validate shell scripts, Python tools, modern secilc 3.8+ build & LF line endings
         run: |
-          for f in 06_build_automation/*.sh 06_build_automation/*.py 06_build_automation/keys/*.pem 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 03_device_huawei_schumann/overrides/displayconfig/*.xml 03_device_huawei_schumann/fingerprint/*.c 04_sepolicy/vendor/file_contexts; do
+          for f in 06_build_automation/*.sh 06_build_automation/*.py 06_build_automation/keys/*.pem 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 03_device_huawei_schumann/overrides/etc/*.json 03_device_huawei_schumann/overrides/displayconfig/*.xml 03_device_huawei_schumann/fingerprint/*.c 03_device_huawei_schumann/gpu_bpf_compat/*.c 03_device_huawei_schumann/dolby_atmos/*.xml 03_device_huawei_schumann/dolby_atmos/res/*/*.xml 03_device_huawei_schumann/dolby_atmos/src/org/lineageos/schumann/dolby/*.java 04_sepolicy/vendor/file_contexts; do
             if grep -q $'\r' "${f}"; then
               echo "::error::CRLF detected in ${f}"
               exit 1
             fi
           done
+          python3 -m json.tool 03_device_huawei_schumann/overrides/etc/task_profiles.json >/dev/null
+          python3 -m json.tool 03_device_huawei_schumann/overrides/etc/powerhint.json >/dev/null
           bash -n 06_build_automation/*.sh
           bash 06_build_automation/build_fingerprint_shim.sh "${RUNNER_TEMP}/fingerprint.schumann.so"
           aarch64-linux-gnu-readelf -d -s "${RUNNER_TEMP}/fingerprint.schumann.so" | grep -q "fingerprint.schumann.so"
           aarch64-linux-gnu-readelf -s "${RUNNER_TEMP}/fingerprint.schumann.so" | grep -q " HMI$"
+          bash 06_build_automation/build_gpu_bpf_compat.sh "${RUNNER_TEMP}/gpu_bpf_compat"
+          aarch64-linux-gnu-readelf -h "${RUNNER_TEMP}/gpu_bpf_compat" | grep -q "AArch64"
+          bash 06_build_automation/build_huawei_dolby_apk.sh "${RUNNER_TEMP}/HuaweiDolbyAtmos.apk"
+          test -s "${RUNNER_TEMP}/HuaweiDolbyAtmos.apk"
           python3 -m py_compile \
             06_build_automation/compile_split_sepolicy.py \
             06_build_automation/git_push_and_build.py \
@@ -43,6 +49,7 @@ jobs:
             06_build_automation/kernel_img_tool.py \
             06_build_automation/mega_dl.py \
             06_build_automation/patch_build_props.py \
+            06_build_automation/patch_libdlbdsservice.py \
             06_build_automation/patch_vendor_selinux_cil.py \
             06_build_automation/sdat_tool.py \
             06_build_automation/sign_ota_zip.py
