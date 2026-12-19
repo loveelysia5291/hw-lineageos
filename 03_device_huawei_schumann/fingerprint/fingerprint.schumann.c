@@ -10,10 +10,11 @@
  * (/vendor/lib64/hw/fingerprint.kirin980.so) and handles CDFinger's
  * uncalibrated 0xdf false-interrupt loop cleanly in userspace:
  *   - Suppresses FINGERPRINT_ACQUIRED_TOO_FAST (5) on idle FPC_LIB_FINGER_LOST
- *     noise (matching stock EMUI 10 HwFingerprintService) and sleeps 160 ms
- *     AFTER capture completes (preserving the exact ~24 ms hardware IRQ gap
- *     for TEE set_algo_irq_convergence while keeping screen-off & screen-on
- *     fingerprint unlock active 24/7 with low CPU usage).
+ *     noise (matching stock EMUI 10 HwFingerprintService) with smart adaptive
+ *     post-capture backoff: 160 ms during the first ~4 s after wake/touch for
+ *     instant unlock, stepping to 320 ms -> 500 ms during prolonged untouched
+ *     lockscreen idle to cut background TEE/CPU load dramatically while keeping
+ *     touch unlock response crisp.
  *   - Suppresses Huawei-proprietary FINGERPRINT_ACQUIRED_VENDOR 2001/2002
  *     (finger down/up) codes that AOSP logs as "Invalid acquired message".
  */
@@ -41,8 +42,11 @@ extern int __android_log_print(int prio, const char *tag, const char *fmt, ...);
 
 #define VENDOR_FP_MODULE_PATH "/vendor/lib64/hw/fingerprint.kirin980.so"
 
-/* Post-capture idle backoff on FPC_LIB_FINGER_LOST (160 ms -> <160 ms screen-off unlock) */
-#define SCHUMANN_FALSE_IRQ_BACKOFF_US 160000U
+/* Smart adaptive post-capture idle backoff tiers on FPC_LIB_FINGER_LOST */
+#define SCHUMANN_BACKOFF_FAST_US   160000U
+#define SCHUMANN_BACKOFF_MEDIUM_US 320000U
+#define SCHUMANN_BACKOFF_IDLE_US   500000U
+#define SCHUMANN_WAKE_RESET_GAP_MS 1500ULL
 
 struct hw_module_t;
 struct hw_device_t;
@@ -134,6 +138,22 @@ static const hw_module_t *g_vendor_hmi = NULL;
 static int (*g_vendor_set_notify)(fingerprint_device_t *dev,
                                   fingerprint_notify_t notify) = NULL;
 static fingerprint_notify_t g_framework_notify = NULL;
+static uint32_t g_false_irq_streak = 0;
+static uint64_t g_last_false_irq_ms = 0;
+
+static inline uint64_t schumann_monotonic_ms(void)
+{
+    uint64_t cnt = 0;
+    uint64_t freq = 0;
+#if defined(__aarch64__)
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(cnt));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+#endif
+    if (freq == 0) {
+        return 0;
+    }
+    return (cnt / freq) * 1000ULL + ((cnt % freq) * 1000ULL) / freq;
+}
 
 static void schumann_notify_filter(const fingerprint_msg_t *msg)
 {
@@ -145,13 +165,39 @@ static void schumann_notify_filter(const fingerprint_msg_t *msg)
     if (msg->type == FINGERPRINT_ACQUIRED) {
         int32_t info = msg->data.acquired.acquired_info;
         if (info == FINGERPRINT_ACQUIRED_TOO_FAST) {
-            usleep(SCHUMANN_FALSE_IRQ_BACKOFF_US);
+            uint64_t now_ms = schumann_monotonic_ms();
+            uint64_t prev_ms = __atomic_load_n(&g_last_false_irq_ms, __ATOMIC_RELAXED);
+            uint32_t streak;
+            uint32_t delay_us;
+
+            if (prev_ms == 0 || now_ms < prev_ms ||
+                (now_ms - prev_ms) > SCHUMANN_WAKE_RESET_GAP_MS) {
+                streak = 1U;
+            } else {
+                streak = __atomic_load_n(&g_false_irq_streak, __ATOMIC_RELAXED) + 1U;
+            }
+            __atomic_store_n(&g_false_irq_streak, streak, __ATOMIC_RELAXED);
+
+            if (streak <= 15U) {
+                delay_us = SCHUMANN_BACKOFF_FAST_US;
+            } else if (streak <= 35U) {
+                delay_us = SCHUMANN_BACKOFF_MEDIUM_US;
+            } else {
+                delay_us = SCHUMANN_BACKOFF_IDLE_US;
+            }
+
+            usleep(delay_us);
+            __atomic_store_n(&g_last_false_irq_ms, schumann_monotonic_ms(), __ATOMIC_RELAXED);
             return;
         }
+
         if (info == HUAWEI_FP_ACQUIRED_FINGER_DOWN ||
             info == HUAWEI_FP_ACQUIRED_FINGER_UP) {
             return;
         }
+        __atomic_store_n(&g_false_irq_streak, 0U, __ATOMIC_RELAXED);
+    } else {
+        __atomic_store_n(&g_false_irq_streak, 0U, __ATOMIC_RELAXED);
     }
 
     cb(msg);
@@ -160,6 +206,8 @@ static void schumann_notify_filter(const fingerprint_msg_t *msg)
 static int schumann_set_notify(fingerprint_device_t *dev,
                                fingerprint_notify_t notify)
 {
+    __atomic_store_n(&g_false_irq_streak, 0U, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_last_false_irq_ms, 0ULL, __ATOMIC_RELAXED);
     __atomic_store_n(&g_framework_notify, notify, __ATOMIC_RELEASE);
     if (!g_vendor_set_notify) {
         dev->notify = notify ? schumann_notify_filter : NULL;

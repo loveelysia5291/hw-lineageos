@@ -109,6 +109,15 @@ chown 0:0 "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc"
 chmod 0644 "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc"
 set_xattr "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc" "u:object_r:vendor_configs_file:s0"
 
+echo "==> [1b/6] Installing Kirin 980 EAS/cpuset task_profiles.json & powerhint.json overrides"
+for cfg_json in task_profiles.json powerhint.json; do
+    cp -f "${REPO_ROOT}/03_device_huawei_schumann/overrides/etc/${cfg_json}" \
+        "${MNT_DIR}/etc/${cfg_json}"
+    chown 0:0 "${MNT_DIR}/etc/${cfg_json}"
+    chmod 0644 "${MNT_DIR}/etc/${cfg_json}"
+    set_xattr "${MNT_DIR}/etc/${cfg_json}" "u:object_r:vendor_configs_file:s0"
+done
+
 echo "==> [2/6] Fixing broken vendor init services & Android 17 fstab ext4 contextmount flags"
 for rc_file in "${MNT_DIR}"/etc/init/hw/init.*.rc; do
     [[ -f "${rc_file}" ]] || continue
@@ -151,6 +160,85 @@ fi
 if [[ -f "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc" ]]; then
     sed -i 's/^[[:space:]]*group system wifi$/    group system wifi bluetooth gps/' "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc"
     set_xattr "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc" "u:object_r:vendor_configs_file:s0"
+fi
+
+# Promote HWComposer (composer@2.2-service) out of cpus=0-3 little-core trap into HighPerformance (0-7)
+HWC_RC="${MNT_DIR}/etc/init/android.hardware.graphics.composer@2.2-service.rc"
+if [[ -f "${HWC_RC}" ]]; then
+    sed -i 's/^[[:space:]]*task_profiles[[:space:]]\+ServiceCapacityLow$/    task_profiles HighPerformance/' "${HWC_RC}"
+    chown 0:0 "${HWC_RC}"
+    chmod 0644 "${HWC_RC}"
+    set_xattr "${HWC_RC}" "u:object_r:vendor_configs_file:s0"
+fi
+
+# Confine lockscreen fingerprint polling daemon to A55 efficiency cluster (ServiceCapacityLow) instead of 2.6 GHz big cores
+FP_RC="${MNT_DIR}/etc/init/vendor.huawei.hardware.biometrics.fingerprint@2.1-service.rc"
+if [[ -f "${FP_RC}" ]]; then
+    python3 - "${FP_RC}" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+if re.search(r"^[ \t]*writepid[ \t]+", txt, flags=re.M):
+    txt = re.sub(r"^[ \t]*writepid[ \t]+[^\n]*", "    task_profiles ServiceCapacityLow", txt, flags=re.M)
+elif "task_profiles" not in txt:
+    txt = txt.rstrip() + "\n    task_profiles ServiceCapacityLow\n"
+open(p, "w", encoding="utf-8", newline="\n").write(txt)
+PY
+    chown 0:0 "${FP_RC}"
+    chmod 0644 "${FP_RC}"
+    set_xattr "${FP_RC}" "u:object_r:vendor_configs_file:s0"
+fi
+
+# Apply official 9V FCP/PD default protection & synchronized EAS/schedutil/core_ctl tuning in init.kirin980.rc
+if [[ -f "${MNT_DIR}/etc/init/hw/init.kirin980.rc" ]]; then
+    python3 - "${MNT_DIR}/etc/init/hw/init.kirin980.rc" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+# Keep adaptor_voltage root-only (0640) so LineageOS FastCharge HAL reports supportedModes=0 (STATUS_OK)
+# and never resets official 9V/2A 18W FCP/USB-PD charging down to 5V on clean installs
+txt = re.sub(r"^[ \t]*(?:chmod|chown)[ \t]+[^\n]*/adaptor_voltage[ \t]*\n?", "", txt, flags=re.M)
+# Synchronize boot_completed EAS, schedutil, and big-cluster core_ctl responsiveness tunables
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu0/cpufreq/schedutil/min_sample_time[ \t]+)59000",
+    r"\g<1>29000",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu4/cpufreq/schedutil/fast_ramp_up[ \t]+)0",
+    r"\g<1>1",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu6/cpufreq/schedutil/fast_ramp_up[ \t]+)0",
+    r"\g<1>1",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu6/cpufreq/schedutil/above_hispeed_delay[ \t]+)19000:2304000:79000:2420000:39000",
+    r"\g<1>19000:2304000:39000:2420000:19000",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/kernel/eas/capacity_margin[ \t]+)1560:1280:1280",
+    r"\g<1>1600:1280:1280",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu6/core_ctl/task_thres[ \t]+)4",
+    r"\g<1>2",
+    txt,
+)
+txt = re.sub(
+    r"(write[ \t]+/sys/devices/system/cpu/cpu6/core_ctl/open_thres[ \t]+)80",
+    r"\g<1>45",
+    txt,
+)
+open(p, "w", encoding="utf-8", newline="\n").write(txt)
+PY
+    chown 0:0 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
+    chmod 0644 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
+    set_xattr "${MNT_DIR}/etc/init/hw/init.kirin980.rc" "u:object_r:vendor_configs_file:s0"
 fi
 
 if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
