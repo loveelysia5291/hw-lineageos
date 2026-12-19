@@ -41,6 +41,10 @@ on post-fs-data
     write /proc/sys/vm/watermark_scale_factor 50
     write /proc/sys/vm/extra_free_kbytes 12288
 
+    # Ensure /data/vendor/media has vendor_dolby_data_file label before dms-hal-1-0 initializes dax_sqlite3.db
+    mkdir /data/vendor/media 0770 media media
+    restorecon_recursive /data/vendor/media
+
     # Ensure Wi-Fi-only SCM-W09 GNSS config (no cellular AGNSS/IMSI polling) is synced to /data
     mkdir /data/vendor/gnss 0770 system system
     copy /vendor/etc/gnss/config/gnss_config_hisi.xml /data/vendor/gnss/gnss_config_hisi.xml

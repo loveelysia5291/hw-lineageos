@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="dolby_title">杜比全景聲</string>
-    <string name="dolby_settings_summary">Harman Kardon 四聲道全景聲與自訂等化器</string>
+    <string name="dolby_settings_summary">智慧、電影院、音樂音效模式</string>
     <string name="color_mode_title">色彩調節與色溫</string>
     <string name="color_mode_settings_summary">標準 sRGB / 鮮豔色彩模式與螢幕色溫</string>
 </resources>

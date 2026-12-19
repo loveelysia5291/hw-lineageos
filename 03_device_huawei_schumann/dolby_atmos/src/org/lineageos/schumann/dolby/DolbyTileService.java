@@ -10,6 +10,7 @@ import android.content.IntentFilter;
 import android.os.Build;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
+import android.widget.Toast;
 
 public final class DolbyTileService extends TileService {
     private boolean mRegistered = false;
@@ -63,6 +64,12 @@ public final class DolbyTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
+        if (!DolbyController.isHeadphoneConnected(this)) {
+            Toast.makeText(this, "擴音器模式時無法關閉", Toast.LENGTH_SHORT).show();
+            DolbyController.setEnabled(this, true);
+            refreshTile();
+            return;
+        }
         boolean next = !DolbyController.isEnabled(this);
         DolbyController.setEnabled(this, next);
         refreshTile();

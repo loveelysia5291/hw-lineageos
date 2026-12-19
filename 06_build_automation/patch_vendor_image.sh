@@ -443,15 +443,18 @@ if [[ -f "${MNT_DIR}/bin/hignss_1103" ]]; then
 import sys
 p = sys.argv[1]
 data = bytearray(open(p, "rb").read())
-off = 0x2d09e0
-# In SETINFO simt ProcessThreadProc: replace 10s timed sem_wait `mov w1, #0x2710` (01e28452)
-# with infinite blocking sem_wait `mov w1, #-1` (01008012) on Wi-Fi-only SCM-W09
-if data[off:off+4] == bytes.fromhex("01e28452"):
-    data[off:off+4] = bytes.fromhex("01008012")
+changed = False
+# In SETINFO ProcessThreadProc: replace both 10s timed cellular polls (0x2d09e0 simt & 0x2d0fd0 0x1005 roaming)
+# `mov w1, #0x2710` (01e28452) with infinite blocking `mov w1, #-1` (01008012) on Wi-Fi-only SCM-W09
+for off in (0x2d09e0, 0x2d0fd0):
+    if data[off:off+4] == bytes.fromhex("01e28452"):
+        data[off:off+4] = bytes.fromhex("01008012")
+        changed = True
+        print(f"[hignss] Patched 0x{off:x} 10s cellular poll -> blocking sem_wait (-1)")
+    elif data[off:off+4] == bytes.fromhex("01008012"):
+        print(f"[hignss] 0x{off:x} already patched")
+if changed:
     open(p, "wb").write(data)
-    print("[hignss] Patched simt 10s poll -> blocking sem_wait (-1)")
-elif data[off:off+4] == bytes.fromhex("01008012"):
-    print("[hignss] simt already patched")
 PY
     chown 0:2000 "${MNT_DIR}/bin/hignss_1103"
     chmod 0755 "${MNT_DIR}/bin/hignss_1103"

@@ -199,9 +199,18 @@ PY
         DOLBY_RC="${MNT_PART}/etc/init/vendor.huawei.hardware.dolby.dms@1.0-service.rc"
         if [[ -f "${DOLBY_RC}" ]]; then
             sed -i 's|mkdir data/vendor/media|mkdir /data/vendor/media|' "${DOLBY_RC}"
+            if ! grep -q "restorecon_recursive /data/vendor/media" "${DOLBY_RC}"; then
+                sed -i '/mkdir \/data\/vendor\/media/a\    restorecon_recursive /data/vendor/media' "${DOLBY_RC}"
+            fi
             chown 0:0 "${DOLBY_RC}"
             chmod 0644 "${DOLBY_RC}"
             set_xattr "${DOLBY_RC}" "u:object_r:vendor_configs_file:s0"
+        fi
+        if [[ -f "${MNT_PART}/lib64/libdlbdsservice.so" ]]; then
+            python3 "${SCRIPT_DIR}/patch_libdlbdsservice.py" "${MNT_PART}/lib64/libdlbdsservice.so"
+            chown 0:0 "${MNT_PART}/lib64/libdlbdsservice.so"
+            chmod 0644 "${MNT_PART}/lib64/libdlbdsservice.so"
+            set_xattr "${MNT_PART}/lib64/libdlbdsservice.so" "u:object_r:vendor_file:s0"
         fi
         if [[ -f "${MNT_PART}/etc/build.prop" ]]; then
             if grep -q "^ro\.odm\.config\.dolby_dap=" "${MNT_PART}/etc/build.prop"; then

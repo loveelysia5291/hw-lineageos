@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.lineageos.schumann.dolby"
-    android:versionCode="37"
+    android:versionCode="39"
     android:versionName="17.0">
 
     <uses-sdk
@@ -27,7 +27,9 @@
             android:name=".DolbyAtmosActivity"
             android:exported="true"
             android:label="@string/dolby_title"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true">
             <intent-filter>
                 <action android:name="com.android.settings.action.IA_SETTINGS" />
                 <category android:name="android.intent.category.DEFAULT" />
