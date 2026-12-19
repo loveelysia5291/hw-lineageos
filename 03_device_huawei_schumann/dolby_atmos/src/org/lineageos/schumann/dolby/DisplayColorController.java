@@ -87,14 +87,14 @@ public final class DisplayColorController {
         int g = 32768;
         int b = 32768;
         if (s < 0) {
-            /* Warm: gently reduce blue & slightly soften green while preserving peak luminance */
+            /* Warm: EMUI-like noticeable blue reduction & moderate green soften */
             int mag = -s;
-            g = 32768 - (mag * 22);
-            b = 32768 - (mag * 68);
+            g = 32768 - (mag * 48);
+            b = 32768 - (mag * 128);
         } else if (s > 0) {
-            /* Cool: gently reduce red & slightly soften green */
-            r = 32768 - (s * 54);
-            g = 32768 - (s * 16);
+            /* Cool: EMUI-like noticeable red reduction & moderate green soften */
+            r = 32768 - (s * 100);
+            g = 32768 - (s * 36);
         }
         return new int[]{r, g, b};
     }

@@ -17,19 +17,29 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import java.util.Locale;
 
 /**
  * 1:1 authentic Huawei EMUI 10 Dolby Atmos Settings UI for MediaPad M6 10.8 (SCM-W09).
@@ -39,12 +49,19 @@ public final class DolbyAtmosActivity extends Activity {
     private boolean mDark;
     private boolean mRefreshing;
     private boolean mReceiverRegistered;
+    private boolean mDeviceCbRegistered;
 
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private AudioManager mAudioManager;
+
+    private View mOverflowBtn;
     private LinearLayout mMasterRow;
     private TextView mMasterTitle;
     private TextView mMasterSubtitle;
     private EmuiSwitchView mMasterSwitch;
 
+    private View mModeStrip;
+    private LinearLayout mModeContainer;
     private LinearLayout mRowSmart;
     private LinearLayout mRowMovie;
     private LinearLayout mRowMusic;
@@ -57,6 +74,29 @@ public final class DolbyAtmosActivity extends Activity {
     private EmuiRadioView mRadioSmart;
     private EmuiRadioView mRadioMovie;
     private EmuiRadioView mRadioMusic;
+
+    /* Music -> Intelligent Equalizer (智慧等化器: 開闊/豐富/飽滿/關閉) */
+    private View mIeqStrip;
+    private LinearLayout mIeqSection;
+    private LinearLayout mIeqGridContainer;
+    private final LinearLayout[] mIeqCards = new LinearLayout[4];
+    private final ImageView[] mIeqIcons = new ImageView[4];
+    private final EmuiRadioView[] mIeqRadios = new EmuiRadioView[4];
+    private final TextView[] mIeqLabels = new TextView[4];
+
+    /* Wired / BT Music + IEQ Off -> 10-Band Graphic Equalizer (圖形等化器) */
+    private View mGeqStrip;
+    private LinearLayout mGeqSection;
+    private ImageView mGeqResetBtn;
+    private TextView mGeqDragToast;
+    private final EmuiVerticalEqSlider[] mEqSliders =
+            new EmuiVerticalEqSlider[DolbyController.EQ_BAND_COUNT];
+    private final int[] mPendingEqProgress = new int[DolbyController.EQ_BAND_COUNT];
+    private boolean mEqCommitScheduled = false;
+    private final Runnable mEqCommitRunnable = () -> {
+        mEqCommitScheduled = false;
+        DolbyController.setEqBandsProgress(DolbyAtmosActivity.this, mPendingEqProgress);
+    };
 
     private static final class UiStateReceiver extends BroadcastReceiver {
         private final DolbyAtmosActivity mOwner;
@@ -71,7 +111,26 @@ public final class DolbyAtmosActivity extends Activity {
         }
     }
 
+    private static final class ActivityDeviceCallback extends AudioDeviceCallback {
+        private final DolbyAtmosActivity mOwner;
+
+        ActivityDeviceCallback(DolbyAtmosActivity owner) {
+            mOwner = owner;
+        }
+
+        @Override
+        public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+            DolbyController.applyAll(mOwner);
+        }
+
+        @Override
+        public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+            DolbyController.applyAll(mOwner);
+        }
+    }
+
     private final BroadcastReceiver mStateReceiver = new UiStateReceiver(this);
+    private final AudioDeviceCallback mDeviceCallback = new ActivityDeviceCallback(this);
 
     @Override
     @SuppressWarnings("deprecation")
@@ -82,6 +141,7 @@ public final class DolbyAtmosActivity extends Activity {
             setShowWhenLocked(true);
             setTurnScreenOn(true);
         }
+        mAudioManager = getSystemService(AudioManager.class);
 
         try {
             startService(new Intent(this, DolbySyncService.class));
@@ -97,9 +157,7 @@ public final class DolbyAtmosActivity extends Activity {
             win.setStatusBarColor(bgPage);
             win.setNavigationBarColor(bgPage);
         }
-
-        LinearLayout page = buildPageView();
-        setContentView(page);
+        setContentView(buildPageView());
 
         if (win != null) {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -121,8 +179,16 @@ public final class DolbyAtmosActivity extends Activity {
         }
     }
 
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        rebuildIeqGridLayout();
+        DolbyController.applyAll(this);
+        refreshUi();
+    }
+
     @SuppressWarnings("deprecation")
-    LinearLayout buildPageView() {
+    private LinearLayout buildPageView() {
         mDark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         int bgPage = mDark ? Color.parseColor("#000000") : Color.parseColor("#FFFFFF");
@@ -134,10 +200,10 @@ public final class DolbyAtmosActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(bgPage);
         page.setOnApplyWindowInsetsListener((v, insets) -> {
-            int top = 0;
-            int bottom = 0;
-            int left = 0;
-            int right = 0;
+            int top;
+            int bottom;
+            int left;
+            int right;
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets bars = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -155,11 +221,11 @@ public final class DolbyAtmosActivity extends Activity {
             return insets;
         });
 
-        /* 1. EMUI 10 Header Bar: ←  杜比全景聲 */
+        /* 1. EMUI 10 Header Bar: ←  杜比全景聲  ⋮ */
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(14), 0, dp(14), 0);
+        header.setPadding(dp(14), 0, dp(10), 0);
 
         BackArrowView backBtn = new BackArrowView(this, textPrimary);
         applyRipple(backBtn, true);
@@ -177,6 +243,13 @@ public final class DolbyAtmosActivity extends Activity {
         titleLp.setMarginStart(dp(10));
         header.addView(headerTitle, titleLp);
 
+        OverflowDotsView overflow = new OverflowDotsView(this, textPrimary);
+        applyRipple(overflow, true);
+        overflow.setContentDescription("更多選項");
+        overflow.setOnClickListener(v -> showOverflowMenu(v));
+        mOverflowBtn = overflow;
+        header.addView(overflow, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
         page.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
 
@@ -188,7 +261,7 @@ public final class DolbyAtmosActivity extends Activity {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
 
-        /* 2. Master Switch Row: [DD DOLBY ATMOS]  杜比全景聲 / 擴音器模式時無法關閉   [Switch] */
+        /* 2. Master Switch Row */
         mMasterRow = new LinearLayout(this);
         mMasterRow.setOrientation(LinearLayout.HORIZONTAL);
         mMasterRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -237,22 +310,21 @@ public final class DolbyAtmosActivity extends Activity {
         content.addView(mMasterRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        /* 3. EMUI 10 Section Divider Strip */
-        View sectionStrip = new View(this);
-        sectionStrip.setBackgroundColor(bgDivider);
-        content.addView(sectionStrip, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(10)));
+        /* 3. Mode Section: 模式 (智慧 / 電影院 / 音樂) */
+        mModeStrip = makeSectionStrip(bgDivider);
+        content.addView(mModeStrip);
 
-        /* 4. Section Title: 模式 */
+        mModeContainer = new LinearLayout(this);
+        mModeContainer.setOrientation(LinearLayout.VERTICAL);
+
         TextView modeHeader = new TextView(this);
         modeHeader.setText("模式");
         modeHeader.setTextColor(textSecondary);
         modeHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         modeHeader.setPadding(dp(24), dp(18), dp(24), dp(6));
-        content.addView(modeHeader, new LinearLayout.LayoutParams(
+        mModeContainer.addView(modeHeader, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        /* 5. Three Authentic EMUI 10 Mode Rows: 智慧 / 電影院 / 音樂 */
         mTitleSmart = new TextView(this);
         mSubSmart = new TextView(this);
         mRadioSmart = new EmuiRadioView(this, mDark);
@@ -261,7 +333,7 @@ public final class DolbyAtmosActivity extends Activity {
                 "識別內容並自動調節，以提供最佳音效",
                 mTitleSmart, mSubSmart, mRadioSmart,
                 DolbyController.PROFILE_SMART);
-        content.addView(mRowSmart);
+        mModeContainer.addView(mRowSmart);
 
         mTitleMovie = new TextView(this);
         mSubMovie = new TextView(this);
@@ -271,7 +343,7 @@ public final class DolbyAtmosActivity extends Activity {
                 "逼真的環繞立體聲和更清晰的對白，讓您體驗電影和電視節目的完整效果",
                 mTitleMovie, mSubMovie, mRadioMovie,
                 DolbyController.PROFILE_MOVIE);
-        content.addView(mRowMovie);
+        mModeContainer.addView(mRowMovie);
 
         mTitleMusic = new TextView(this);
         mSubMusic = new TextView(this);
@@ -281,13 +353,385 @@ public final class DolbyAtmosActivity extends Activity {
                 "音效飽滿細膩，在每個所傳遞的音符與節拍中賦予動人的力量",
                 mTitleMusic, mSubMusic, mRadioMusic,
                 DolbyController.PROFILE_MUSIC);
-        content.addView(mRowMusic);
+        mModeContainer.addView(mRowMusic);
+
+        content.addView(mModeContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        /* 4. Music Mode Intelligent Equalizer Section: 智慧等化器 (開闊/豐富/飽滿/關閉) */
+        mIeqStrip = makeSectionStrip(bgDivider);
+        content.addView(mIeqStrip);
+
+        mIeqSection = new LinearLayout(this);
+        mIeqSection.setOrientation(LinearLayout.VERTICAL);
+
+        TextView ieqHeader = new TextView(this);
+        ieqHeader.setText("智慧等化器");
+        ieqHeader.setTextColor(textSecondary);
+        ieqHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        ieqHeader.setPadding(dp(24), dp(18), dp(24), dp(8));
+        mIeqSection.addView(ieqHeader, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mIeqGridContainer = new LinearLayout(this);
+        mIeqGridContainer.setOrientation(LinearLayout.VERTICAL);
+        mIeqGridContainer.setPadding(dp(20), dp(4), dp(20), dp(16));
+        initIeqCards();
+        rebuildIeqGridLayout();
+        mIeqSection.addView(mIeqGridContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        content.addView(mIeqSection, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        /* 5. Wired / BT Music + IEQ Off Graphic Equalizer Section: 圖形等化器 */
+        mGeqStrip = makeSectionStrip(bgDivider);
+        content.addView(mGeqStrip);
+
+        mGeqSection = buildGeqSection(textPrimary, textSecondary);
+        content.addView(mGeqSection, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        /* 6. Dolby Trademark Footer */
+        LinearLayout footerBox = new LinearLayout(this);
+        footerBox.setOrientation(LinearLayout.VERTICAL);
+        footerBox.setPadding(dp(24), dp(20), dp(24), dp(28));
+        TextView licenseTv = new TextView(this);
+        licenseTv.setText("本產品之製造已獲杜比實驗室之許可。杜比、杜比全景聲和雙 D 符號是杜比實驗室的註冊商標。");
+        licenseTv.setTextColor(textSecondary);
+        licenseTv.setAlpha(0.75f);
+        licenseTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        licenseTv.setLineSpacing(dp(2), 1.0f);
+        footerBox.addView(licenseTv);
+        content.addView(footerBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         scroll.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         page.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
         return page;
+    }
+
+    private View makeSectionStrip(int bgDivider) {
+        View strip = new View(this);
+        strip.setBackgroundColor(bgDivider);
+        strip.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(10)));
+        return strip;
+    }
+
+    private void initIeqCards() {
+        int[] icons = {
+                R.drawable.ic_audiocapability_dolby_open,
+                R.drawable.ic_audiocapability_dolby_rich,
+                R.drawable.ic_audiocapability_dolby_focused,
+                R.drawable.ic_audiocapability_dolby_off
+        };
+        String[] labels = {"開闊", "豐富", "飽滿", "關閉"};
+        int[] presets = {
+                DolbyController.IEQ_OPEN,
+                DolbyController.IEQ_RICH,
+                DolbyController.IEQ_FOCUSED,
+                DolbyController.IEQ_OFF
+        };
+
+        for (int i = 0; i < 4; i++) {
+            final int preset = presets[i];
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER_HORIZONTAL);
+            card.setPadding(dp(4), dp(8), dp(4), dp(8));
+            applyRipple(card, false);
+
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setImageResource(icons[i]);
+            mIeqIcons[i] = iv;
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(112), dp(42));
+            card.addView(iv, iconLp);
+
+            LinearLayout labelRow = new LinearLayout(this);
+            labelRow.setOrientation(LinearLayout.HORIZONTAL);
+            labelRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams lrLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lrLp.topMargin = dp(8);
+
+            EmuiRadioView rv = new EmuiRadioView(this, mDark);
+            mIeqRadios[i] = rv;
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+            rLp.setMarginEnd(dp(6));
+            labelRow.addView(rv, rLp);
+
+            TextView tv = new TextView(this);
+            tv.setText(labels[i]);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            mIeqLabels[i] = tv;
+            labelRow.addView(tv);
+
+            card.addView(labelRow, lrLp);
+            card.setOnClickListener(v -> {
+                if (mRefreshing || !DolbyController.isEnabled(this)) {
+                    return;
+                }
+                DolbyController.setIeqPreset(this, preset);
+                refreshUi();
+            });
+            mIeqCards[i] = card;
+        }
+    }
+
+    private void rebuildIeqGridLayout() {
+        if (mIeqGridContainer == null) {
+            return;
+        }
+        for (LinearLayout card : mIeqCards) {
+            if (card != null && card.getParent() instanceof ViewGroup) {
+                ((ViewGroup) card.getParent()).removeView(card);
+            }
+        }
+        mIeqGridContainer.removeAllViews();
+
+        boolean useSingleRow = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+
+        if (useSingleRow) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int i = 0; i < 4; i++) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+                if (i > 0) {
+                    lp.setMarginStart(dp(8));
+                }
+                row.addView(mIeqCards[i], lp);
+            }
+            mIeqGridContainer.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            for (int r = 0; r < 2; r++) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (r > 0) {
+                    rowLp.topMargin = dp(8);
+                }
+                for (int c = 0; c < 2; c++) {
+                    int idx = r * 2 + c;
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+                    if (c > 0) {
+                        lp.setMarginStart(dp(8));
+                    }
+                    row.addView(mIeqCards[idx], lp);
+                }
+                mIeqGridContainer.addView(row, rowLp);
+            }
+        }
+    }
+
+    private LinearLayout buildGeqSection(int textPrimary, int textSecondary) {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+
+        /* Header Row: 圖形等化器 [+ live dB badge] ... [Reset icon] */
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(dp(24), dp(16), dp(20), dp(4));
+
+        TextView geqTitle = new TextView(this);
+        geqTitle.setText("圖形等化器");
+        geqTitle.setTextColor(textSecondary);
+        geqTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        hdr.addView(geqTitle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mGeqDragToast = new TextView(this);
+        mGeqDragToast.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        mGeqDragToast.setTextColor(Color.parseColor("#007DFF"));
+        mGeqDragToast.setVisibility(View.INVISIBLE);
+        LinearLayout.LayoutParams toastLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        toastLp.setMarginStart(dp(12));
+        hdr.addView(mGeqDragToast, toastLp);
+
+        mGeqResetBtn = new ImageView(this);
+        mGeqResetBtn.setImageResource(R.drawable.ic_settings_scetion_reset);
+        mGeqResetBtn.setPadding(dp(6), dp(6), dp(6), dp(6));
+        mGeqResetBtn.setContentDescription("還原預設設定");
+        applyRipple(mGeqResetBtn, true);
+        if (mGeqResetBtn.getDrawable() != null) {
+            mGeqResetBtn.getDrawable().mutate().setTint(textPrimary);
+        }
+        mGeqResetBtn.setOnClickListener(v -> {
+            if (mRefreshing || !DolbyController.isEnabled(this)) {
+                return;
+            }
+            mHandler.removeCallbacks(mEqCommitRunnable);
+            mEqCommitScheduled = false;
+            DolbyController.resetEqBands(this);
+            refreshUi();
+        });
+        hdr.addView(mGeqResetBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        section.addView(hdr, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        /* 10-Band Vertical Sliders + Left +12 / 0 / -12 Scale */
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(18), dp(4), dp(18), dp(14));
+
+        LinearLayout barsRow = new LinearLayout(this);
+        barsRow.setOrientation(LinearLayout.HORIZONTAL);
+        barsRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(196)));
+
+        LinearLayout leftScale = new LinearLayout(this);
+        leftScale.setOrientation(LinearLayout.VERTICAL);
+        leftScale.setPadding(0, dp(10), dp(4), dp(10));
+        leftScale.addView(makeScaleText("+12", textSecondary, Gravity.TOP));
+        leftScale.addView(makeScaleText("0", textSecondary, Gravity.CENTER_VERTICAL));
+        leftScale.addView(makeScaleText("-12", textSecondary, Gravity.BOTTOM));
+        barsRow.addView(leftScale, new LinearLayout.LayoutParams(
+                dp(30), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout slidersContainer = new LinearLayout(this);
+        slidersContainer.setOrientation(LinearLayout.HORIZONTAL);
+        int[] current = DolbyController.getEqBandsProgress(this);
+        System.arraycopy(current, 0, mPendingEqProgress, 0, DolbyController.EQ_BAND_COUNT);
+
+        for (int b = 0; b < DolbyController.EQ_BAND_COUNT; b++) {
+            EmuiVerticalEqSlider slider = new EmuiVerticalEqSlider(this, mDark);
+            slider.setProgress(current[b]);
+            slider.setListener(new EqBandListener(this, b));
+            mEqSliders[b] = slider;
+            slidersContainer.addView(slider, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f));
+        }
+        barsRow.addView(slidersContainer, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f));
+        body.addView(barsRow);
+
+        /* Bottom Frequency Labels aligned strictly under each slider column */
+        LinearLayout freqRow = new LinearLayout(this);
+        freqRow.setOrientation(LinearLayout.HORIZONTAL);
+        freqRow.setPadding(dp(30), dp(4), 0, 0);
+        for (int b = 0; b < DolbyController.EQ_BAND_COUNT; b++) {
+            TextView freqTv = new TextView(this);
+            freqTv.setText(DolbyController.EQ_BAND_LABELS[b]);
+            freqTv.setGravity(Gravity.CENTER);
+            freqTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            freqTv.setTextColor(textSecondary);
+            freqRow.addView(freqTv, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        }
+        body.addView(freqRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        section.addView(body);
+        return section;
+    }
+
+    private static final class EqBandListener implements EmuiVerticalEqSlider.OnChangeListener {
+        private final DolbyAtmosActivity mOwner;
+        private final int mBandIdx;
+
+        EqBandListener(DolbyAtmosActivity owner, int bandIdx) {
+            mOwner = owner;
+            mBandIdx = bandIdx;
+        }
+
+        @Override
+        public void onProgressChanged(int progress, boolean fromUser) {
+            if (!fromUser || mOwner.mRefreshing) {
+                return;
+            }
+            mOwner.mPendingEqProgress[mBandIdx] = progress;
+            mOwner.updateDragReadout(mBandIdx, progress);
+            mOwner.scheduleEqCommit(false);
+        }
+
+        @Override
+        public void onStopTracking(int progress) {
+            mOwner.mPendingEqProgress[mBandIdx] = progress;
+            if (mOwner.mGeqDragToast != null) {
+                mOwner.mGeqDragToast.setVisibility(View.INVISIBLE);
+            }
+            mOwner.scheduleEqCommit(true);
+            mOwner.updateResetButtonVisibility();
+        }
+    }
+
+    private TextView makeScaleText(String text, int color, int gravity) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(color);
+        tv.setAlpha(0.55f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setGravity(Gravity.END | gravity);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private void updateDragReadout(int bandIdx, int progress) {
+        if (mGeqDragToast == null) {
+            return;
+        }
+        float db = (progress - DolbyController.EQ_PROGRESS_CENTER) * DolbyController.EQ_DB_STEP;
+        String sign = db > 0.05f ? "+" : "";
+        String freq = DolbyController.EQ_BAND_LABELS[bandIdx];
+        mGeqDragToast.setText(String.format(Locale.US, "%s Hz: %s%.1f dB", freq, sign, db));
+        mGeqDragToast.setVisibility(View.VISIBLE);
+    }
+
+    private void scheduleEqCommit(boolean immediate) {
+        if (immediate) {
+            mHandler.removeCallbacks(mEqCommitRunnable);
+            mEqCommitScheduled = false;
+            DolbyController.setEqBandsProgress(this, mPendingEqProgress);
+            return;
+        }
+        if (!mEqCommitScheduled) {
+            mEqCommitScheduled = true;
+            mHandler.postDelayed(mEqCommitRunnable, 80L);
+        }
+    }
+
+    private void showOverflowMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        boolean canReset = isResetAllMenuEnabled();
+        menu.getMenu().add(0, 1, 0, "還原預設設定").setEnabled(canReset);
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 1 && isResetAllMenuEnabled()) {
+                DolbyController.resetAllToDefaults(DolbyAtmosActivity.this);
+                refreshUi();
+                return true;
+            }
+            return false;
+        });
+        menu.show();
+    }
+
+    private boolean isResetAllMenuEnabled() {
+        boolean headphone = DolbyController.isHeadphoneConnected(this);
+        boolean enabled = DolbyController.isEnabled(this);
+        int profile = DolbyController.getProfile(this);
+        int ieq = DolbyController.getIeqPreset(this);
+        if (profile != DolbyController.PROFILE_SMART) {
+            return true;
+        }
+        if (headphone && !enabled) {
+            return true;
+        }
+        if (ieq != DolbyController.IEQ_OFF) {
+            return true;
+        }
+        return headphone && DolbyController.isEqChanged(this);
     }
 
     private LinearLayout buildModeRow(String title, String summary,
@@ -356,12 +800,28 @@ public final class DolbyAtmosActivity extends Activity {
             }
             mReceiverRegistered = true;
         }
+        if (mAudioManager != null && !mDeviceCbRegistered) {
+            mAudioManager.registerAudioDeviceCallback(mDeviceCallback, mHandler);
+            mDeviceCbRegistered = true;
+        }
         DolbyController.applyAll(this);
         refreshUi();
     }
 
     @Override
     protected void onPause() {
+        mHandler.removeCallbacks(mEqCommitRunnable);
+        if (mEqCommitScheduled) {
+            mEqCommitScheduled = false;
+            DolbyController.setEqBandsProgress(this, mPendingEqProgress);
+        }
+        if (mAudioManager != null && mDeviceCbRegistered) {
+            try {
+                mAudioManager.unregisterAudioDeviceCallback(mDeviceCallback);
+            } catch (Throwable ignored) {
+            }
+            mDeviceCbRegistered = false;
+        }
         if (mReceiverRegistered) {
             try {
                 unregisterReceiver(mStateReceiver);
@@ -372,41 +832,60 @@ public final class DolbyAtmosActivity extends Activity {
         super.onPause();
     }
 
+    private void updateResetButtonVisibility() {
+        if (mGeqResetBtn == null) {
+            return;
+        }
+        boolean dirty = false;
+        for (int p : mPendingEqProgress) {
+            if (p != DolbyController.EQ_PROGRESS_CENTER) {
+                dirty = true;
+                break;
+            }
+        }
+        mGeqResetBtn.setVisibility(dirty ? View.VISIBLE : View.INVISIBLE);
+    }
+
     void refreshUi() {
         mRefreshing = true;
         try {
             boolean headphone = DolbyController.isHeadphoneConnected(this);
             boolean enabled = DolbyController.isEnabled(this);
             int profile = DolbyController.getProfile(this);
+            int ieq = DolbyController.getIeqPreset(this);
 
             int textPrimary = mDark ? Color.parseColor("#F0F0F0") : Color.parseColor("#191919");
             int textSecondary = mDark ? Color.parseColor("#999999") : Color.parseColor("#666666");
             int textMuted = mDark ? Color.parseColor("#6E6E73") : Color.parseColor("#999999");
 
             if (!headphone) {
-                /* Speaker mode: locked ON, muted title + "擴音器模式時無法關閉", light-blue switch */
                 mMasterTitle.setTextColor(textMuted);
                 mMasterSubtitle.setTextColor(textMuted);
                 mMasterSubtitle.setVisibility(View.VISIBLE);
                 mMasterRow.setClickable(false);
                 mMasterSwitch.setState(true, true);
             } else {
-                /* Headphone mode: interactive switch */
                 mMasterTitle.setTextColor(textPrimary);
                 mMasterSubtitle.setVisibility(View.GONE);
                 mMasterRow.setClickable(true);
                 mMasterSwitch.setState(enabled, false);
             }
 
-            int modeTitleColor = enabled ? textPrimary : textMuted;
-            int modeSubColor = enabled ? textSecondary : textMuted;
+            if (mOverflowBtn != null) {
+                mOverflowBtn.setAlpha(isResetAllMenuEnabled() ? 1.0f : 0.4f);
+            }
 
-            mTitleSmart.setTextColor(modeTitleColor);
-            mTitleMovie.setTextColor(modeTitleColor);
-            mTitleMusic.setTextColor(modeTitleColor);
-            mSubSmart.setTextColor(modeSubColor);
-            mSubMovie.setTextColor(modeSubColor);
-            mSubMusic.setTextColor(modeSubColor);
+            /* In authentic EMUI 10, mode cards hide when headphone master switch is OFF */
+            int modeVis = enabled ? View.VISIBLE : View.GONE;
+            mModeStrip.setVisibility(modeVis);
+            mModeContainer.setVisibility(modeVis);
+
+            mTitleSmart.setTextColor(enabled ? textPrimary : textMuted);
+            mTitleMovie.setTextColor(enabled ? textPrimary : textMuted);
+            mTitleMusic.setTextColor(enabled ? textPrimary : textMuted);
+            mSubSmart.setTextColor(enabled ? textSecondary : textMuted);
+            mSubMovie.setTextColor(enabled ? textSecondary : textMuted);
+            mSubMusic.setTextColor(enabled ? textSecondary : textMuted);
 
             mRadioSmart.setChecked(profile == DolbyController.PROFILE_SMART, enabled);
             mRadioMovie.setChecked(profile == DolbyController.PROFILE_MOVIE, enabled);
@@ -415,6 +894,40 @@ public final class DolbyAtmosActivity extends Activity {
             mRowSmart.setClickable(enabled);
             mRowMovie.setClickable(enabled);
             mRowMusic.setClickable(enabled);
+
+            /* Intelligent Equalizer: shown in Music mode on both Speaker and Headphone */
+            boolean showIeq = enabled && (profile == DolbyController.PROFILE_MUSIC);
+            mIeqStrip.setVisibility(showIeq ? View.VISIBLE : View.GONE);
+            mIeqSection.setVisibility(showIeq ? View.VISIBLE : View.GONE);
+            if (showIeq) {
+                int[] presets = {
+                        DolbyController.IEQ_OPEN,
+                        DolbyController.IEQ_RICH,
+                        DolbyController.IEQ_FOCUSED,
+                        DolbyController.IEQ_OFF
+                };
+                for (int i = 0; i < 4; i++) {
+                    boolean selected = (ieq == presets[i]);
+                    mIeqRadios[i].setChecked(selected, true);
+                    mIeqLabels[i].setTextColor(textPrimary);
+                    if (mIeqIcons[i].getDrawable() != null) {
+                        mIeqIcons[i].getDrawable().mutate().setTint(textPrimary);
+                    }
+                }
+            }
+
+            /* 10-Band GEQ: shown when Wired/BT/USB Headphone + Music + IEQ == Off */
+            boolean showGeq = showIeq && headphone && (ieq == DolbyController.IEQ_OFF);
+            mGeqStrip.setVisibility(showGeq ? View.VISIBLE : View.GONE);
+            mGeqSection.setVisibility(showGeq ? View.VISIBLE : View.GONE);
+            if (showGeq) {
+                int[] eqBands = DolbyController.getEqBandsProgress(this);
+                System.arraycopy(eqBands, 0, mPendingEqProgress, 0, DolbyController.EQ_BAND_COUNT);
+                for (int b = 0; b < DolbyController.EQ_BAND_COUNT; b++) {
+                    mEqSliders[b].setProgress(eqBands[b]);
+                }
+                updateResetButtonVisibility();
+            }
         } finally {
             mRefreshing = false;
         }
@@ -449,6 +962,32 @@ public final class DolbyAtmosActivity extends Activity {
             canvas.drawLine(cx - len, cy, cx + len, cy, mPaint);
             canvas.drawLine(cx - len, cy, cx - len * 0.15f, cy - len * 0.85f, mPaint);
             canvas.drawLine(cx - len, cy, cx - len * 0.15f, cy + len * 0.85f, mPaint);
+        }
+    }
+
+    /** Crisp 3-dot EMUI overflow icon. */
+    private static final class OverflowDotsView extends View {
+        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float mRadius;
+        private final float mStep;
+
+        OverflowDotsView(Context ctx, int color) {
+            super(ctx);
+            mPaint.setColor(color);
+            mPaint.setStyle(Paint.Style.FILL);
+            mRadius = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP, 1.75f, ctx.getResources().getDisplayMetrics());
+            mStep = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP, 5.2f, ctx.getResources().getDisplayMetrics());
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float cx = getWidth() * 0.5f;
+            float cy = getHeight() * 0.5f;
+            canvas.drawCircle(cx, cy - mStep, mRadius, mPaint);
+            canvas.drawCircle(cx, cy, mRadius, mPaint);
+            canvas.drawCircle(cx, cy + mStep, mRadius, mPaint);
         }
     }
 
@@ -489,10 +1028,8 @@ public final class DolbyAtmosActivity extends Activity {
             float boxR = boxL + boxW;
             float boxB = boxT + boxH;
 
-            /* Outer solid Dolby rectangle */
             canvas.drawRect(boxL, boxT, boxR, boxB, mFgPaint);
 
-            /* Left and right facing white 'D' cutouts */
             float padX = boxW * 0.10f;
             float padY = boxH * 0.15f;
             float gap = boxW * 0.09f;
@@ -502,7 +1039,6 @@ public final class DolbyAtmosActivity extends Activity {
             float dH = dBot - dTop;
             float r = Math.min(dW * 0.85f, dH * 0.5f);
 
-            /* Left D: straight left edge, curved right edge */
             float lLeft = boxL + padX;
             float lFlatRight = lLeft + Math.max(0f, dW - r);
             mLeftD.reset();
@@ -514,7 +1050,6 @@ public final class DolbyAtmosActivity extends Activity {
             mLeftD.close();
             canvas.drawPath(mLeftD, mCutPaint);
 
-            /* Right D: curved left edge, straight right edge */
             float rRight = boxR - padX;
             float rFlatLeft = rRight - Math.max(0f, dW - r);
             mRightD.reset();
@@ -526,7 +1061,6 @@ public final class DolbyAtmosActivity extends Activity {
             mRightD.close();
             canvas.drawPath(mRightD, mCutPaint);
 
-            /* Stacked DOLBY / ATMOS labels */
             mBoldTextPaint.setTextSize(h * 0.19f);
             if (Build.VERSION.SDK_INT >= 21) {
                 mBoldTextPaint.setLetterSpacing(0.06f);
@@ -590,7 +1124,6 @@ public final class DolbyAtmosActivity extends Activity {
     private static final class EmuiRadioView extends View {
         private final boolean mDark;
         private boolean mChecked;
-        private boolean mEnabled = true;
         private final Paint mFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint mStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float mStrokePx;
@@ -607,7 +1140,6 @@ public final class DolbyAtmosActivity extends Activity {
 
         void setChecked(boolean checked, boolean enabled) {
             mChecked = checked;
-            mEnabled = enabled;
             setAlpha(enabled ? 1.0f : 0.4f);
             invalidate();
         }
@@ -627,6 +1159,154 @@ public final class DolbyAtmosActivity extends Activity {
                 mStrokePaint.setColor(mDark ? Color.parseColor("#555558") : Color.parseColor("#C6C6C6"));
                 canvas.drawCircle(cx, cy, outerR, mStrokePaint);
             }
+        }
+    }
+
+    /** Authentic EMUI 10 vertical discrete EQ slider (0..240, 120 center = 0 dB). */
+    private static final class EmuiVerticalEqSlider extends View {
+        interface OnChangeListener {
+            void onProgressChanged(int progress, boolean fromUser);
+            void onStopTracking(int progress);
+        }
+
+        private final boolean mDark;
+        private int mProgress = DolbyController.EQ_PROGRESS_CENTER;
+        private OnChangeListener mListener;
+        private boolean mDragging;
+
+        private final Paint mTrackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mScrubberPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mThumbBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mThumbRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mCenterTickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF mRect = new RectF();
+
+        private final float mTrackHalfW;
+        private final float mThumbR;
+        private final float mRingStroke;
+
+        EmuiVerticalEqSlider(Context ctx, boolean dark) {
+            super(ctx);
+            mDark = dark;
+            float density = ctx.getResources().getDisplayMetrics().density;
+            mTrackHalfW = 2.0f * density; /* 4dp track width matching EMUI dsb_trackWidth */
+            mThumbR = 8.5f * density;
+            mRingStroke = 2.2f * density;
+
+            mTrackPaint.setColor(dark ? Color.parseColor("#38383A") : Color.parseColor("#E3E5E8"));
+            mTrackPaint.setStyle(Paint.Style.FILL);
+
+            mScrubberPaint.setColor(Color.parseColor("#007DFF"));
+            mScrubberPaint.setStyle(Paint.Style.FILL);
+
+            mThumbBgPaint.setColor(Color.WHITE);
+            mThumbBgPaint.setStyle(Paint.Style.FILL);
+
+            mThumbRingPaint.setColor(Color.parseColor("#007DFF"));
+            mThumbRingPaint.setStyle(Paint.Style.STROKE);
+            mThumbRingPaint.setStrokeWidth(mRingStroke);
+
+            mCenterTickPaint.setColor(dark ? Color.parseColor("#666668") : Color.parseColor("#B8BDC4"));
+            mCenterTickPaint.setStyle(Paint.Style.FILL);
+        }
+
+        void setListener(OnChangeListener listener) {
+            mListener = listener;
+        }
+
+        void setProgress(int progress) {
+            int clamped = Math.max(DolbyController.EQ_PROGRESS_MIN,
+                    Math.min(DolbyController.EQ_PROGRESS_MAX, progress));
+            if (mProgress != clamped) {
+                mProgress = clamped;
+                invalidate();
+            }
+        }
+
+        private int yToProgress(float y) {
+            float top = mThumbR + mRingStroke + getPaddingTop();
+            float bot = getHeight() - mThumbR - mRingStroke - getPaddingBottom();
+            if (bot <= top) {
+                return DolbyController.EQ_PROGRESS_CENTER;
+            }
+            float frac = 1.0f - (y - top) / (bot - top);
+            frac = Math.max(0.0f, Math.min(1.0f, frac));
+            return Math.round(frac * DolbyController.EQ_PROGRESS_MAX);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                mDragging = true;
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                int next = yToProgress(ev.getY());
+                if (next != mProgress) {
+                    mProgress = next;
+                    invalidate();
+                    if (mListener != null) {
+                        mListener.onProgressChanged(mProgress, true);
+                    }
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_MOVE && mDragging) {
+                int next = yToProgress(ev.getY());
+                if (next != mProgress) {
+                    mProgress = next;
+                    invalidate();
+                    if (mListener != null) {
+                        mListener.onProgressChanged(mProgress, true);
+                    }
+                }
+                return true;
+            } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                    && mDragging) {
+                mDragging = false;
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                int next = yToProgress(ev.getY());
+                if (next != mProgress) {
+                    mProgress = next;
+                    invalidate();
+                }
+                if (mListener != null) {
+                    mListener.onStopTracking(mProgress);
+                }
+                return true;
+            }
+            return super.onTouchEvent(ev);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float cx = getWidth() * 0.5f;
+            float top = mThumbR + mRingStroke + getPaddingTop();
+            float bot = getHeight() - mThumbR - mRingStroke - getPaddingBottom();
+            if (bot <= top) {
+                return;
+            }
+
+            /* Inactive full track */
+            mRect.set(cx - mTrackHalfW, top, cx + mTrackHalfW, bot);
+            canvas.drawRoundRect(mRect, mTrackHalfW, mTrackHalfW, mTrackPaint);
+
+            /* Active blue scrubber bar from bottom up to thumb (matching VerticalDiscreteSeekBar) */
+            float frac = mProgress / (float) DolbyController.EQ_PROGRESS_MAX;
+            float thumbY = bot - frac * (bot - top);
+            mRect.set(cx - mTrackHalfW, thumbY, cx + mTrackHalfW, bot);
+            canvas.drawRoundRect(mRect, mTrackHalfW, mTrackHalfW, mScrubberPaint);
+
+            /* Center 0 dB subtle tick behind thumb if not covered */
+            float midY = (top + bot) * 0.5f;
+            canvas.drawCircle(cx, midY, mTrackHalfW * 0.8f, mCenterTickPaint);
+
+            /* Thumb */
+            float r = mDragging ? mThumbR * 1.15f : mThumbR;
+            canvas.drawCircle(cx, thumbY, r, mThumbBgPaint);
+            canvas.drawCircle(cx, thumbY, r, mThumbRingPaint);
         }
     }
 }

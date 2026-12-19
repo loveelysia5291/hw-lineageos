@@ -8,9 +8,11 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Point;
 import android.hardware.display.DisplayManager;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.audiofx.AudioEffect;
+import android.os.Build;
 import android.util.Log;
 import android.view.Display;
 import android.view.Surface;
@@ -31,10 +33,31 @@ public final class DolbyController {
     public static final int PROFILE_MOVIE = 2;
     public static final int PROFILE_MUSIC = 3;
 
+    /* Stock EMUI 10 GraphicPrefence UI indices (0=開闊, 1=豐富, 2=飽滿, 3=關閉) */
+    public static final int IEQ_OPEN = 0;
+    public static final int IEQ_RICH = 1;
+    public static final int IEQ_FOCUSED = 2;
+    public static final int IEQ_OFF = 3;
+
+    /* Stock EMUI 10 VerSeekbarsPreference range: 0..240, center=120 -> -12.0..+12.0 dB (0.1 dB/step) */
+    public static final int EQ_BAND_COUNT = 10;
+    public static final int EQ_DAP_BAND_COUNT = 20;
+    public static final int EQ_PROGRESS_MIN = 0;
+    public static final int EQ_PROGRESS_CENTER = 120;
+    public static final int EQ_PROGRESS_MAX = 240;
+    public static final float EQ_DB_STEP = 0.1f;
+    public static final String[] EQ_BAND_LABELS = {
+            "31", "63", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"
+    };
+
     public static final int ROUTE_SPEAKER = 0;
     public static final int ROUTE_HEADPHONE = 3;
     public static final int ROUTE_BLUETOOTH = 4;
     public static final int ROUTE_USB = 5;
+
+    private static final int DMS_PROFILE_DYNAMIC = 0;
+    private static final int DMS_PROFILE_MOVIE = 1;
+    private static final int DMS_PROFILE_MUSIC = 2;
 
     private static final UUID EFFECT_TYPE_DAP =
             UUID.fromString("46d279d9-9be7-453d-9d7c-ef937f675587");
@@ -49,7 +72,16 @@ public final class DolbyController {
 
     /* Exact libdlbdsservice.so DolbyManagerService::parseAndSendParam opcodes (0x05b788) */
     private static final int DMS_OP_SET_DS_ON = 0x00000000;
+    private static final int DMS_OP_SET_DAP_PARAM = 0x01000000;
+    private static final int DMS_OP_SET_DAP_PORT_PARAM = 0x02000000;
     private static final int DMS_OP_SET_SELECTED_PROFILE = 0x0A000000;
+
+    /* Exact com.dolby.dax.DsParams IDs */
+    private static final int DS_PARAM_IEQ_PRESET = 0x68;
+    private static final int DS_PARAM_GEQ_ENABLE = 0x6A;
+    private static final int DS_PARAM_GEQ_BAND_GAINS = 0x6E;
+
+    private static final int[] ZEROS_20 = new int[EQ_DAP_BAND_COUNT];
 
     private static AudioEffect sDapEffect;
     private static Method sSetParamMethod;
@@ -65,8 +97,26 @@ public final class DolbyController {
         return storageContext(ctx).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
+    private static int classifyDeviceType(int type) {
+        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                || type == AudioDeviceInfo.TYPE_BLE_SPEAKER) {
+            return ROUTE_BLUETOOTH;
+        }
+        if (type == AudioDeviceInfo.TYPE_USB_HEADSET
+                || type == AudioDeviceInfo.TYPE_USB_DEVICE
+                || type == AudioDeviceInfo.TYPE_USB_ACCESSORY) {
+            return ROUTE_USB;
+        }
+        if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) {
+            return ROUTE_HEADPHONE;
+        }
+        return ROUTE_SPEAKER;
+    }
+
     /**
-     * Detects active external headphone/earphone output route matching DsManager Port enum:
+     * Detects active external headphone/earphone output route matching DsTuning port IDs:
      * 0 = internal_speaker, 3 = wired/analog headphone, 4 = bluetooth, 5 = usb headset/dac.
      */
     public static int getActiveRoutePort(Context ctx) {
@@ -74,26 +124,46 @@ public final class DolbyController {
         if (am == null) {
             return ROUTE_SPEAKER;
         }
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                AudioAttributes mediaAttrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build();
+                Method m = AudioManager.class.getMethod(
+                        "getDevicesForAttributes", AudioAttributes.class);
+                Object res = m.invoke(am, mediaAttrs);
+                if (res instanceof Iterable<?>) {
+                    boolean any = false;
+                    for (Object item : (Iterable<?>) res) {
+                        if (item instanceof AudioDeviceInfo) {
+                            any = true;
+                            int port = classifyDeviceType(((AudioDeviceInfo) item).getType());
+                            if (port != ROUTE_SPEAKER) {
+                                return port;
+                            }
+                        }
+                    }
+                    if (any) {
+                        return ROUTE_SPEAKER;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         AudioDeviceInfo[] devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
         if (devices == null) {
             return ROUTE_SPEAKER;
         }
         int detected = ROUTE_SPEAKER;
         for (AudioDeviceInfo d : devices) {
-            int t = d.getType();
-            if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
-                    || t == AudioDeviceInfo.TYPE_BLE_HEADSET
-                    || t == AudioDeviceInfo.TYPE_BLE_SPEAKER) {
+            int port = classifyDeviceType(d.getType());
+            if (port == ROUTE_BLUETOOTH) {
                 return ROUTE_BLUETOOTH;
-            } else if (t == AudioDeviceInfo.TYPE_USB_HEADSET
-                    || t == AudioDeviceInfo.TYPE_USB_DEVICE
-                    || t == AudioDeviceInfo.TYPE_USB_ACCESSORY) {
+            } else if (port == ROUTE_USB) {
                 detected = ROUTE_USB;
-            } else if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                    || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) {
-                if (detected == ROUTE_SPEAKER) {
-                    detected = ROUTE_HEADPHONE;
-                }
+            } else if (port == ROUTE_HEADPHONE && detected == ROUTE_SPEAKER) {
+                detected = ROUTE_HEADPHONE;
             }
         }
         return detected;
@@ -140,6 +210,88 @@ public final class DolbyController {
         }
         String p = routePrefix(ctx);
         prefs(ctx).edit().putInt(p + "profile", profile).apply();
+        applyAll(ctx);
+    }
+
+    public static int getIeqPreset(Context ctx) {
+        String p = routePrefix(ctx);
+        int ieq = prefs(ctx).getInt(p + "ieq_preset", IEQ_OFF);
+        if (ieq < IEQ_OPEN || ieq > IEQ_OFF) {
+            return IEQ_OFF;
+        }
+        return ieq;
+    }
+
+    public static void setIeqPreset(Context ctx, int uiIeqPreset) {
+        if (uiIeqPreset < IEQ_OPEN || uiIeqPreset > IEQ_OFF) {
+            uiIeqPreset = IEQ_OFF;
+        }
+        String p = routePrefix(ctx);
+        prefs(ctx).edit().putInt(p + "ieq_preset", uiIeqPreset).apply();
+        applyAll(ctx);
+    }
+
+    private static int clampProgress(int progress) {
+        if (progress < EQ_PROGRESS_MIN) {
+            return EQ_PROGRESS_MIN;
+        }
+        if (progress > EQ_PROGRESS_MAX) {
+            return EQ_PROGRESS_MAX;
+        }
+        return progress;
+    }
+
+    public static int[] getEqBandsProgress(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        int[] out = new int[EQ_BAND_COUNT];
+        for (int i = 0; i < EQ_BAND_COUNT; i++) {
+            out[i] = clampProgress(sp.getInt("headphone_eq_b" + i, EQ_PROGRESS_CENTER));
+        }
+        return out;
+    }
+
+    public static void setEqBandsProgress(Context ctx, int[] progress) {
+        if (progress == null || progress.length != EQ_BAND_COUNT) {
+            return;
+        }
+        SharedPreferences.Editor ed = prefs(ctx).edit();
+        for (int i = 0; i < EQ_BAND_COUNT; i++) {
+            ed.putInt("headphone_eq_b" + i, clampProgress(progress[i]));
+        }
+        ed.apply();
+        applyAll(ctx);
+    }
+
+    public static boolean isEqChanged(Context ctx) {
+        int[] bands = getEqBandsProgress(ctx);
+        for (int p : bands) {
+            if (p != EQ_PROGRESS_CENTER) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void resetEqBands(Context ctx) {
+        SharedPreferences.Editor ed = prefs(ctx).edit();
+        for (int i = 0; i < EQ_BAND_COUNT; i++) {
+            ed.putInt("headphone_eq_b" + i, EQ_PROGRESS_CENTER);
+        }
+        ed.apply();
+        applyAll(ctx);
+    }
+
+    public static void resetAllToDefaults(Context ctx) {
+        String p = routePrefix(ctx);
+        SharedPreferences.Editor ed = prefs(ctx).edit();
+        ed.putInt(p + "profile", PROFILE_SMART);
+        ed.putInt(p + "ieq_preset", IEQ_OFF);
+        if (isHeadphoneConnected(ctx)) {
+            for (int i = 0; i < EQ_BAND_COUNT; i++) {
+                ed.putInt("headphone_eq_b" + i, EQ_PROGRESS_CENTER);
+            }
+        }
+        ed.apply();
         applyAll(ctx);
     }
 
@@ -226,31 +378,106 @@ public final class DolbyController {
         }
     }
 
-    private static int dmsProfileId(int profile) {
-        switch (profile) {
-            case PROFILE_MOVIE:
-                return 1; /* Movie in dax-default.xml */
-            case PROFILE_MUSIC:
-                return 2; /* Music in dax-default.xml */
-            case PROFILE_SMART:
+    /** Stock HwDolby mapping: UI 0=開闊->1("open"), 1=豐富->2("rich"), 2=飽滿->3("focus"), 3=關閉->0("off"). */
+    private static int uiIeqToDapPreset(int uiIeq) {
+        switch (uiIeq) {
+            case IEQ_OPEN:
+                return 1;
+            case IEQ_RICH:
+                return 2;
+            case IEQ_FOCUSED:
+                return 3;
+            case IEQ_OFF:
             default:
-                return 0; /* Dynamic in dax-default.xml */
+                return 0;
         }
     }
 
+    private static String hisiIeqToken(boolean enabled, int profile, int uiIeq) {
+        if (!enabled || profile != PROFILE_MUSIC) {
+            return "off";
+        }
+        switch (uiIeq) {
+            case IEQ_OPEN:
+                return "open";
+            case IEQ_RICH:
+                return "rich";
+            case IEQ_FOCUSED:
+                return "focus";
+            case IEQ_OFF:
+            default:
+                return "off";
+        }
+    }
+
+    private static int dmsProfileId(int profile) {
+        switch (profile) {
+            case PROFILE_MOVIE:
+                return DMS_PROFILE_MOVIE;
+            case PROFILE_MUSIC:
+                return DMS_PROFILE_MUSIC;
+            case PROFILE_SMART:
+            default:
+                return DMS_PROFILE_DYNAMIC;
+        }
+    }
+
+    /**
+     * Matches exact tuning names in /odm/etc/dolby/dax-default.xml:
+     * Speaker_portrait only defines volume_0 and volume_1; USB maps to Headphone_volume_*.
+     */
     private static String tuningDeviceName(int routePort, boolean landscape, int volTier) {
         switch (routePort) {
             case ROUTE_BLUETOOTH:
                 return "Headphone_bluetooth_" + volTier;
             case ROUTE_USB:
-                return "Headphone_volume_" + volTier + "_usb";
             case ROUTE_HEADPHONE:
                 return "Headphone_volume_" + volTier;
             case ROUTE_SPEAKER:
-            default:
+            default: {
+                int spkTier = landscape ? volTier : Math.min(volTier, 1);
                 return (landscape ? "Speaker_landscape_volume_" : "Speaker_portrait_volume_")
-                        + volTier;
+                        + spkTier;
+            }
         }
+    }
+
+    /**
+     * Exact EMUI 10 DolbyAudioEffectSetting.setGraphicEqualizerBandGain() interpolation:
+     * expands 10 UI slider gains (-12.0..+12.0 dB) into 20 SWDAP bands in 1/16 dB units.
+     */
+    private static int[] interpolateGeq20(int[] progress10) {
+        float[] db = new float[EQ_BAND_COUNT];
+        for (int i = 0; i < EQ_BAND_COUNT; i++) {
+            db[i] = (clampProgress(progress10[i]) - EQ_PROGRESS_CENTER) * EQ_DB_STEP;
+        }
+        int[] out = new int[EQ_DAP_BAND_COUNT];
+        for (int i = 0; i < EQ_BAND_COUNT - 1; i++) {
+            out[2 * i] = Math.round(db[i] * 16.0f);
+            out[2 * i + 1] = Math.round(((db[i] + db[i + 1]) * 0.5f) * 16.0f);
+        }
+        int last = Math.round(db[EQ_BAND_COUNT - 1] * 16.0f);
+        out[18] = last;
+        out[19] = last;
+        return out;
+    }
+
+    private static String formatHisiGeqParams(int[] gains20) {
+        StringBuilder sb = new StringBuilder(128);
+        for (int group = 0; group < 4; group++) {
+            if (group > 0) {
+                sb.append(';');
+            }
+            sb.append("dolby_geq").append(group + 1).append('=');
+            int base = group * 5;
+            for (int k = 0; k < 5; k++) {
+                if (k > 0) {
+                    sb.append(':');
+                }
+                sb.append(gains20[base + k]);
+            }
+        }
+        return sb.toString();
     }
 
     /**
@@ -267,9 +494,15 @@ public final class DolbyController {
         boolean headphone = (routePort != ROUTE_SPEAKER);
         boolean enabled = !headphone || isEnabled(ctx);
         int profile = getProfile(ctx);
+        int uiIeq = getIeqPreset(ctx);
+        int ieqDapPreset = (enabled && profile == PROFILE_MUSIC) ? uiIeqToDapPreset(uiIeq) : 0;
+        boolean geqActive = headphone && enabled && profile == PROFILE_MUSIC && uiIeq == IEQ_OFF;
+        int[] eq20 = geqActive ? interpolateGeq20(getEqBandsProgress(ctx)) : ZEROS_20;
+
         int rot = getDisplayRotationDegrees(ctx);
         boolean landscape = isDisplayLandscape(ctx);
         int volTier = getVolumeTier(am);
+        int hisiTier = enabled ? ((headphone || landscape) ? volTier : Math.min(volTier, 1)) : 0;
         String tuningName = tuningDeviceName(routePort, landscape, volTier);
 
         /* 1. Sync 4-speaker Harman Kardon hardware DSP stereo channel direction (IPC 0xdd99) */
@@ -280,14 +513,15 @@ public final class DolbyController {
          * in audio.primary.hisi.so, committed by trigger key dolby_device -> IPC 0xdd9a).
          */
         am.setParameters("dolby_profile=" + hisiProfileToken(enabled, profile));
-        am.setParameters("dolby_volume=volume_" + (enabled ? volTier : 0));
+        am.setParameters("dolby_volume=volume_" + hisiTier);
         am.setParameters("dolby_orientation=" + rot);
-        am.setParameters("dolby_ieq=off");
-        am.setParameters("dolby_geq1=0:0:0:0:0;dolby_geq2=0:0:0:0:0;dolby_geq3=0:0:0:0:0;dolby_geq4=0:0:0:0:0");
+        am.setParameters("dolby_ieq=" + hisiIeqToken(enabled, profile, uiIeq));
+        am.setParameters(formatHisiGeqParams(eq20));
         am.setParameters("dolby_device=" + (headphone ? "headphone" : "speaker"));
 
         /* 3. Sync /odm/lib64/soundfx/libswdap.so & dms-hal-1-0 DsManager factory profiles */
-        applySwDapEffect(enabled, routePort, tuningName, dmsProfileId(profile), rot);
+        applySwDapEffect(enabled, routePort, tuningName, dmsProfileId(profile),
+                ieqDapPreset, geqActive, eq20, rot);
 
         /* 4. Notify Quick Settings Tile and UI listeners */
         Intent broadcast = new Intent(ACTION_STATE_CHANGED);
@@ -299,6 +533,8 @@ public final class DolbyController {
                 + " tuning=" + tuningName
                 + " profile=" + hisiProfileToken(enabled, profile)
                 + " dmsId=" + dmsProfileId(profile)
+                + " ieqPreset=" + ieqDapPreset
+                + " geqOn=" + geqActive
                 + " volTier=" + volTier
                 + " rot=" + rot);
     }
@@ -314,7 +550,8 @@ public final class DolbyController {
     }
 
     private static void applySwDapEffect(boolean enabled, int routePort, String tuningName,
-                                         int dmsProfId, int rot) {
+                                         int dmsProfId, int ieqDapPreset, boolean geqActive,
+                                         int[] eq20, int rot) {
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 if (sDapEffect == null) {
@@ -343,6 +580,13 @@ public final class DolbyController {
                 invokeDmsCommand(DMS_OP_SET_DS_ON, enabled ? 1 : 0);
                 if (enabled) {
                     invokeDmsCommand(DMS_OP_SET_SELECTED_PROFILE, dmsProfId);
+                    if (dmsProfId == DMS_PROFILE_MUSIC) {
+                        invokeDmsDapParam(DMS_PROFILE_MUSIC, DS_PARAM_IEQ_PRESET,
+                                new int[]{ieqDapPreset});
+                        invokeDmsDapPortParam(DMS_PROFILE_MUSIC, routePort, DS_PARAM_GEQ_ENABLE,
+                                new int[]{geqActive ? 1 : 0});
+                        invokeDmsDapParam(DMS_PROFILE_MUSIC, DS_PARAM_GEQ_BAND_GAINS, eq20);
+                    }
                 }
 
                 int rc = sDapEffect.setEnabled(enabled);
@@ -358,11 +602,40 @@ public final class DolbyController {
         }
     }
 
+    /** Matches DolbyAudioEffect.setIntParam(effEvt, val): [effEvt, count=1, val]. */
     private static void invokeDmsCommand(int opcode, int arg) throws Exception {
         ByteBuffer b = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN);
         b.putInt(opcode);
-        b.putInt(0);
+        b.putInt(1);
         b.putInt(arg);
+        invokeSetRawParam(EFFECT_PARAM_SET_DAP_PARAM, b.array());
+    }
+
+    /** Matches DolbyAudioEffect.setDapParameter(profile, paramId, values[]). */
+    private static void invokeDmsDapParam(int dmsProfile, int paramId, int[] values) throws Exception {
+        ByteBuffer b = ByteBuffer.allocate((values.length + 4) * 4).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(DMS_OP_SET_DAP_PARAM);
+        b.putInt(values.length + 1);
+        b.putInt(dmsProfile);
+        b.putInt(paramId);
+        for (int v : values) {
+            b.putInt(v);
+        }
+        invokeSetRawParam(EFFECT_PARAM_SET_DAP_PARAM, b.array());
+    }
+
+    /** Matches DolbyAudioEffect.setDapParameter(profile, port, paramId, values[]). */
+    private static void invokeDmsDapPortParam(int dmsProfile, int port, int paramId, int[] values)
+            throws Exception {
+        ByteBuffer b = ByteBuffer.allocate((values.length + 5) * 4).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(DMS_OP_SET_DAP_PORT_PARAM);
+        b.putInt(values.length + 1);
+        b.putInt(dmsProfile);
+        b.putInt(port);
+        b.putInt(paramId);
+        for (int v : values) {
+            b.putInt(v);
+        }
         invokeSetRawParam(EFFECT_PARAM_SET_DAP_PARAM, b.array());
     }
 

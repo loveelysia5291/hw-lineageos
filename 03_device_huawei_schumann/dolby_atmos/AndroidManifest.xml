@@ -25,6 +25,7 @@
         <!-- Settings -> 音效與震動 -> 杜比全景聲 -->
         <activity
             android:name=".DolbyAtmosActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="true"
             android:label="@string/dolby_title"
             android:launchMode="singleTop"

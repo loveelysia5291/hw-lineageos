@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "編譯選項：full_rom_permissive = 完整寬容模式 ROM 全包（推薦預設） | boot_only = 單獨編譯寬容 boot (~6分鐘) | full_rom_enforcing = 完整強制模式 ROM 全包（實驗性）"
+        description: "編譯選項：full_rom_permissive = 完整寬容模式 ROM 全包（推薦預設） | boot_only = 單獨編譯寬容 boot (~6分鐘) | boot_only_enforcing = 單獨編譯強制 boot (~6分鐘) | full_rom_enforcing = 完整強制模式 ROM 全包（實驗性）"
         required: true
         type: choice
         default: "full_rom_permissive"
         options:
           - "full_rom_permissive"
           - "boot_only"
+          - "boot_only_enforcing"
           - "full_rom_enforcing"
       rom_or_kernel_url:
         description: "選填：原版 ROM .zip 或 boot.img 下載網址（留空則自動使用 Repo Secret 或現有 Release 模板）"
@@ -65,7 +66,7 @@ jobs:
 
           # In boot_only mode, if no explicit URL override was given and a previous Release already has
           # kernel_schumann_enforcing.img (25 MB), prefer that fast 25 MB download over a 1.6 GB full ROM download!
-          if [[ -z "${{ github.event.inputs.rom_or_kernel_url }}" && "${BUILD_MODE}" == "boot_only" ]]; then
+          if [[ -z "${{ github.event.inputs.rom_or_kernel_url }}" && "${BUILD_MODE}" == boot_only* ]]; then
             PREV_TAG="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 10 --json tagName --jq '[.[].tagName | select(startswith("schumann-fixed-run"))][0] // empty' 2>/dev/null || true)"
             if [[ -n "${PREV_TAG}" ]]; then
               echo "Fast boot_only mode — fetching 25 MB kernel ramdisk/header template from Release '${PREV_TAG}'..."
@@ -128,7 +129,7 @@ jobs:
           BUILD_MODE: ${{ github.event.inputs.build_mode || 'full_rom_permissive' }}
         run: |
           chmod +x 06_build_automation/build_kernel_uniloader.sh
-          if [[ "${BUILD_MODE}" == "full_rom_enforcing" ]]; then
+          if [[ "${BUILD_MODE}" == "full_rom_enforcing" || "${BUILD_MODE}" == "boot_only_enforcing" ]]; then
             export KERNEL_SELINUX_MODE="enforcing"
           else
             export KERNEL_SELINUX_MODE="permissive"
@@ -193,7 +194,7 @@ jobs:
             out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip; do
             [[ -f "${f}" ]] && ASSETS+=("${f}")
           done
-          if [[ "${BUILD_MODE}" == "full_rom_enforcing" ]]; then
+          if [[ "${BUILD_MODE}" == "full_rom_enforcing" || "${BUILD_MODE}" == "boot_only_enforcing" ]]; then
             MODE_LABEL="Enforcing"
           else
             MODE_LABEL="Permissive"
