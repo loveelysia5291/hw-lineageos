@@ -108,7 +108,7 @@ diff --git a/drivers/video/fbdev/hisi/dss/hisi_fb_utils.c b/drivers/video/fbdev/
 +	WRITE_ONCE(g_schumann_color_enhance, val);
 +	if (hisifd->panel_power_on && hisifd->dss_base &&
 +		hisifd->panel_info.gmp_support == 1) {
-+		bool has_gmp = (hisifd->panel_info.gmp_lut_table_len == GMP_COFE_CNT &&
++		bool has_gmp = (hisifd->panel_info.gmp_lut_table_len == 4913U &&
 +			hisifd->panel_info.gmp_lut_table_low32bit &&
 +			hisifd->panel_info.gmp_lut_table_low32bit[1] != 0x00000100U);
 +		hisifb_activate_vsync(hisifd);
