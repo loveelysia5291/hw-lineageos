@@ -214,8 +214,8 @@ PY
 fi
 
 if [[ -f "${MNT_DIR}/etc/fstab.kirin980" ]]; then
-    # Cap ZRAM from 80% (2.87 GiB) down to 1.5 GiB (stock 4 GiB Kirin 980 balance) to avoid swap thrashing
-    sed -i -E 's/zramsize=80%/zramsize=1610612736/g' "${MNT_DIR}/etc/fstab.kirin980"
+    # Use 4 GiB LZ4 ZRAM (~3.6x compression -> ~1.1 GiB RAM) to retain background apps with PSI lmkd guard
+    sed -i -E 's/zramsize=80%/zramsize=4294967296/g' "${MNT_DIR}/etc/fstab.kirin980"
     set_xattr "${MNT_DIR}/etc/fstab.kirin980" "u:object_r:vendor_configs_file:s0"
 fi
 
@@ -305,6 +305,8 @@ relocated = {
     "dalvik.vm.heaptargetutilization": "0.75",
     "dalvik.vm.heapminfree": "2m",
     "dalvik.vm.heapmaxfree": "8m",
+    "aaudio.mmap_policy": "2",
+    "aaudio.mmap_exclusive_policy": "1",
 }
 kept = []
 for raw_line in open(build_prop_path, "r", encoding="utf-8", errors="surrogateescape"):
@@ -346,9 +348,9 @@ p = sys.argv[1]
 txt = open(p, "r", encoding="utf-8", errors="surrogateescape").read()
 lmk_props = {
     "ro.lmk.use_minfree_levels": "false",
-    "ro.lmk.thrashing_limit": "40",
-    "ro.lmk.thrashing_limit_critical": "80",
-    "ro.lmk.swap_free_low_percentage": "20",
+    "ro.lmk.thrashing_limit": "50",
+    "ro.lmk.thrashing_limit_critical": "85",
+    "ro.lmk.swap_free_low_percentage": "10",
     "ro.lmk.psi_partial_stall_ms": "70",
     "ro.lmk.psi_complete_stall_ms": "500",
     "ro.lmk.kill_heaviest_task": "true",
