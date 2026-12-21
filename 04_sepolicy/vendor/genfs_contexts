@@ -5,3 +5,6 @@ genfscon sysfs /devices/platform/hisi_vibrator@fff34000/leds u:object_r:sysfs_hi
 genfscon sysfs /devices/platform/hisi_fb.2097153/leds        u:object_r:sysfs_hisi_backlight:s0
 genfscon sysfs /devices/virtual/sensors/rpc_sensor         u:object_r:sysfs_rpc_sensor:s0
 genfscon sysfs /hi110x_ps                                   u:object_r:sysfs_hi110x:s0
+genfscon sysfs /kernel/rcc                                  u:object_r:sysfs_rcc:s0
+genfscon sysfs /devices/platform/e82c0000.mali/devfreq/gpufreq/gpu_scene_aware/utilisation     u:object_r:sysfs_pg:s0
+genfscon sysfs /devices/platform/e82c0000.mali/devfreq/gpufreq/gpu_scene_aware/normalized_util u:object_r:sysfs_pg:s0

@@ -63,14 +63,15 @@ extern int __android_log_print(int prio, const char *tag, const char *fmt, ...);
 
 #define VENDOR_FP_MODULE_PATH "/vendor/lib64/hw/fingerprint.kirin980.so"
 #define FP_FB_BLANK_SYSFS     "/sys/devices/platform/fingerprint/fb_blank"
+#define FP_IRQ_SYSFS          "/sys/devices/platform/fingerprint/irq"
 
 /* Screen-ON adaptive post-capture idle backoff tiers (ms) */
-#define SCHUMANN_ON_FAST_MS     150
-#define SCHUMANN_ON_MEDIUM_MS   300
-#define SCHUMANN_ON_IDLE_MS     450
+#define SCHUMANN_ON_FAST_MS     0
+#define SCHUMANN_ON_MEDIUM_MS   15
+#define SCHUMANN_ON_IDLE_MS     35
 
-/* Screen-OFF low-power standby tiers (ms) — keeps screen-off FP unlock active 24/7 */
-#define SCHUMANN_OFF_RECENT_MS  250
+/* Screen-OFF low-power standby tiers (ms) — interrupted immediately by irq POLLPRI */
+#define SCHUMANN_OFF_RECENT_MS  150
 #define SCHUMANN_OFF_STANDBY_MS 800
 
 #define SCHUMANN_WAKE_RESET_GAP_MS 1800ULL
@@ -168,6 +169,7 @@ static fingerprint_notify_t g_framework_notify = NULL;
 static uint32_t g_false_irq_streak = 0;
 static uint64_t g_last_false_irq_ms = 0;
 static int g_fb_blank_fd = -2; /* -2 = uninitialized, -1 = unavailable */
+static int g_fp_irq_fd = -2;   /* -2 = uninitialized, -1 = unavailable */
 
 static inline uint64_t schumann_monotonic_ms(void)
 {
@@ -216,6 +218,23 @@ static int schumann_read_fb_blank(int *out_fd)
     return (buf[0] == '0') ? 0 : 1;
 }
 
+static int schumann_arm_irq_fd(void)
+{
+    int fd = __atomic_load_n(&g_fp_irq_fd, __ATOMIC_RELAXED);
+    if (fd == -2) {
+        fd = open(FP_IRQ_SYSFS, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            fd = -1;
+        }
+        __atomic_store_n(&g_fp_irq_fd, fd, __ATOMIC_RELAXED);
+    }
+    if (fd >= 0 && lseek(fd, 0, SEEK_SET) >= 0) {
+        char buf[16];
+        (void)read(fd, buf, sizeof(buf) - 1U);
+    }
+    return fd;
+}
+
 static void schumann_notify_filter(const fingerprint_msg_t *msg)
 {
     fingerprint_notify_t cb = __atomic_load_n(&g_framework_notify, __ATOMIC_ACQUIRE);
@@ -242,32 +261,55 @@ static void schumann_notify_filter(const fingerprint_msg_t *msg)
             __atomic_store_n(&g_false_irq_streak, streak, __ATOMIC_RELAXED);
 
             if (screen_off) {
-                delay_ms = (streak <= 8U) ? SCHUMANN_OFF_RECENT_MS
+                delay_ms = (streak <= 4U) ? SCHUMANN_OFF_RECENT_MS
                                           : SCHUMANN_OFF_STANDBY_MS;
             } else {
-                if (streak <= 15U) {
+                if (streak <= 4U) {
                     delay_ms = SCHUMANN_ON_FAST_MS;
-                } else if (streak <= 35U) {
+                } else if (streak <= 15U) {
                     delay_ms = SCHUMANN_ON_MEDIUM_MS;
                 } else {
                     delay_ms = SCHUMANN_ON_IDLE_MS;
                 }
             }
 
-            if (fb_fd >= 0) {
-                struct schumann_pollfd pfd;
-                pfd.fd = fb_fd;
-                pfd.events = POLLPRI | POLLERR;
-                pfd.revents = 0;
-                int pr = poll(&pfd, 1UL, delay_ms);
-                if (pr > 0 && (pfd.revents & POLLPRI)) {
-                    /* Display state just changed; if screen woke up, reset to fast tier immediately */
-                    if (schumann_read_fb_blank(NULL) == 0) {
-                        __atomic_store_n(&g_false_irq_streak, 0U, __ATOMIC_RELAXED);
-                    }
+            if (delay_ms > 0) {
+                int irq_fd = schumann_arm_irq_fd();
+                struct schumann_pollfd pfds[2];
+                unsigned long nfds = 0;
+                int fb_idx = -1;
+                int irq_idx = -1;
+
+                if (fb_fd >= 0) {
+                    fb_idx = (int)nfds;
+                    pfds[nfds].fd = fb_fd;
+                    pfds[nfds].events = POLLPRI | POLLERR;
+                    pfds[nfds].revents = 0;
+                    nfds++;
                 }
-            } else {
-                usleep((uint32_t)delay_ms * 1000U);
+                if (irq_fd >= 0) {
+                    irq_idx = (int)nfds;
+                    pfds[nfds].fd = irq_fd;
+                    pfds[nfds].events = POLLPRI | POLLERR;
+                    pfds[nfds].revents = 0;
+                    nfds++;
+                }
+
+                if (nfds > 0) {
+                    int pr = poll(pfds, nfds, delay_ms);
+                    if (pr > 0) {
+                        if (irq_idx >= 0 && (pfds[irq_idx].revents & POLLPRI)) {
+                            __atomic_store_n(&g_false_irq_streak, 0U, __ATOMIC_RELAXED);
+                        }
+                        if (fb_idx >= 0 && (pfds[fb_idx].revents & POLLPRI)) {
+                            if (schumann_read_fb_blank(NULL) == 0) {
+                                __atomic_store_n(&g_false_irq_streak, 0U, __ATOMIC_RELAXED);
+                            }
+                        }
+                    }
+                } else {
+                    usleep((uint32_t)delay_ms * 1000U);
+                }
             }
 
             __atomic_store_n(&g_last_false_irq_ms, schumann_monotonic_ms(), __ATOMIC_RELAXED);

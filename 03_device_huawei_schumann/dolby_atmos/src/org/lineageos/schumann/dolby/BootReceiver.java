@@ -14,10 +14,6 @@ public final class BootReceiver extends BroadcastReceiver {
             return;
         }
         DisplayColorController.applyAll(context);
-        DolbyController.applyAll(context);
-        try {
-            context.startService(new Intent(context, DolbySyncService.class));
-        } catch (Throwable ignored) {
-        }
+        DolbySyncService.start(context);
     }
 }

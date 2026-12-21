@@ -22,17 +22,56 @@ import android.view.Display;
 public final class DolbySyncService extends Service {
     private static final String ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION";
     private static final String EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE";
+    private static final long DOLBY_SYNC_DEBOUNCE_MS = 60L;
+    private static final long[] BOOT_RETRY_DELAYS_MS = {1200L, 2000L, 3000L, 4000L, 5000L};
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private AudioManager mAudioManager;
     private DisplayManager mDisplayManager;
+
     private int mLastRotation = -1;
     private int mLastVolumeTier = -1;
-    private boolean mVolumeReceiverRegistered = false;
-    private boolean mScreenReceiverRegistered = false;
+    private int mBootRetryIndex = 0;
+
+    private boolean mReceiversRegistered = false;
+    private boolean mAudioCallbackRegistered = false;
+
+    public static void start(Context ctx) {
+        try {
+            ctx.startService(new Intent(ctx, DolbySyncService.class));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final class ApplyDolbyTask implements Runnable {
+        private final DolbySyncService mOwner;
+
+        ApplyDolbyTask(DolbySyncService owner) {
+            mOwner = owner;
+        }
+
+        @Override
+        public void run() {
+            mOwner.runApplyDolbyAndRetry();
+        }
+    }
+
+    private static final class BootRetryTask implements Runnable {
+        private final DolbySyncService mOwner;
+
+        BootRetryTask(DolbySyncService owner) {
+            mOwner = owner;
+        }
+
+        @Override
+        public void run() {
+            mOwner.scheduleDolbySync();
+        }
+    }
 
     private static final class RouteDeviceCallback extends AudioDeviceCallback {
         private final DolbySyncService mOwner;
+        private boolean mInitialCallbackSeen = false;
 
         RouteDeviceCallback(DolbySyncService owner) {
             mOwner = owner;
@@ -40,12 +79,16 @@ public final class DolbySyncService extends Service {
 
         @Override
         public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
-            DolbyController.applyAll(mOwner);
+            if (!mInitialCallbackSeen) {
+                mInitialCallbackSeen = true;
+                return;
+            }
+            mOwner.scheduleDolbySync();
         }
 
         @Override
         public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
-            DolbyController.applyAll(mOwner);
+            mOwner.scheduleDolbySync();
         }
     }
 
@@ -82,37 +125,20 @@ public final class DolbySyncService extends Service {
             if (intent == null) {
                 return;
             }
-            int stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1);
-            if (stream == AudioManager.STREAM_MUSIC || stream == -1) {
-                mOwner.syncVolumeTierIfNeeded();
+            if (ACTION_VOLUME_CHANGED.equals(intent.getAction())) {
+                int stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1);
+                if (stream == AudioManager.STREAM_MUSIC || stream == -1) {
+                    mOwner.syncVolumeTierIfNeeded();
+                }
             }
         }
     }
 
-    private static final class ScreenOnReceiver extends BroadcastReceiver {
-        private final DolbySyncService mOwner;
-
-        ScreenOnReceiver(DolbySyncService owner) {
-            mOwner = owner;
-        }
-
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            if (intent == null) {
-                return;
-            }
-            String action = intent.getAction();
-            if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)) {
-                DisplayColorController.applyAll(mOwner);
-                mOwner.mHandler.postDelayed(() -> DisplayColorController.applyAll(mOwner), 250L);
-            }
-        }
-    }
-
+    private final Runnable mApplyDolbyRunnable = new ApplyDolbyTask(this);
+    private final Runnable mBootRetryRunnable = new BootRetryTask(this);
     private final AudioDeviceCallback mAudioDeviceCallback = new RouteDeviceCallback(this);
     private final DisplayManager.DisplayListener mDisplayListener = new RotationDisplayListener(this);
     private final BroadcastReceiver mVolumeReceiver = new VolumeChangedReceiver(this);
-    private final BroadcastReceiver mScreenReceiver = new ScreenOnReceiver(this);
 
     @Override
     public void onCreate() {
@@ -121,42 +147,31 @@ public final class DolbySyncService extends Service {
         mDisplayManager = getSystemService(DisplayManager.class);
 
         DisplayColorController.applyAll(this);
-        DolbyController.applyAll(this);
         mLastRotation = DolbyController.getDisplayRotationDegrees(this);
         mLastVolumeTier = DolbyController.getVolumeTier(mAudioManager);
+        scheduleDolbySync();
 
-        if (mAudioManager != null) {
+        if (mAudioManager != null && !mAudioCallbackRegistered) {
             mAudioManager.registerAudioDeviceCallback(mAudioDeviceCallback, mHandler);
+            mAudioCallbackRegistered = true;
         }
         if (mDisplayManager != null) {
             mDisplayManager.registerDisplayListener(mDisplayListener, mHandler);
         }
-        if (!mVolumeReceiverRegistered) {
-            IntentFilter vf = new IntentFilter(ACTION_VOLUME_CHANGED);
+        if (!mReceiversRegistered) {
+            IntentFilter filter = new IntentFilter(ACTION_VOLUME_CHANGED);
             if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(mVolumeReceiver, vf, Context.RECEIVER_EXPORTED);
+                registerReceiver(mVolumeReceiver, filter, Context.RECEIVER_EXPORTED);
             } else {
-                registerReceiver(mVolumeReceiver, vf);
+                registerReceiver(mVolumeReceiver, filter);
             }
-            mVolumeReceiverRegistered = true;
-        }
-        if (!mScreenReceiverRegistered) {
-            IntentFilter sf = new IntentFilter();
-            sf.addAction(Intent.ACTION_SCREEN_ON);
-            sf.addAction(Intent.ACTION_USER_PRESENT);
-            if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(mScreenReceiver, sf, Context.RECEIVER_EXPORTED);
-            } else {
-                registerReceiver(mScreenReceiver, sf);
-            }
-            mScreenReceiverRegistered = true;
+            mReceiversRegistered = true;
         }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        DisplayColorController.applyAll(this);
-        DolbyController.applyAll(this);
+        scheduleDolbySync();
         return START_STICKY;
     }
 
@@ -166,11 +181,28 @@ public final class DolbySyncService extends Service {
         syncRotationIfNeeded();
     }
 
+    private void runApplyDolbyAndRetry() {
+        DolbyController.applyAll(this);
+        if (DolbyController.isLastEffectApplied()) {
+            mBootRetryIndex = 0;
+            mHandler.removeCallbacks(mBootRetryRunnable);
+        } else if (mBootRetryIndex < BOOT_RETRY_DELAYS_MS.length) {
+            long delay = BOOT_RETRY_DELAYS_MS[mBootRetryIndex++];
+            mHandler.removeCallbacks(mBootRetryRunnable);
+            mHandler.postDelayed(mBootRetryRunnable, delay);
+        }
+    }
+
+    void scheduleDolbySync() {
+        mHandler.removeCallbacks(mApplyDolbyRunnable);
+        mHandler.postDelayed(mApplyDolbyRunnable, DOLBY_SYNC_DEBOUNCE_MS);
+    }
+
     private void syncRotationIfNeeded() {
         int rot = DolbyController.getDisplayRotationDegrees(this);
         if (rot != mLastRotation) {
             mLastRotation = rot;
-            DolbyController.applyAll(this);
+            scheduleDolbySync();
         }
     }
 
@@ -178,31 +210,26 @@ public final class DolbySyncService extends Service {
         int tier = DolbyController.getVolumeTier(mAudioManager);
         if (tier != mLastVolumeTier) {
             mLastVolumeTier = tier;
-            DolbyController.applyAll(this);
+            scheduleDolbySync();
         }
     }
 
     @Override
     public void onDestroy() {
-        if (mAudioManager != null) {
+        mHandler.removeCallbacksAndMessages(null);
+        if (mAudioManager != null && mAudioCallbackRegistered) {
             mAudioManager.unregisterAudioDeviceCallback(mAudioDeviceCallback);
+            mAudioCallbackRegistered = false;
         }
         if (mDisplayManager != null) {
             mDisplayManager.unregisterDisplayListener(mDisplayListener);
         }
-        if (mVolumeReceiverRegistered) {
+        if (mReceiversRegistered) {
             try {
                 unregisterReceiver(mVolumeReceiver);
             } catch (Throwable ignored) {
             }
-            mVolumeReceiverRegistered = false;
-        }
-        if (mScreenReceiverRegistered) {
-            try {
-                unregisterReceiver(mScreenReceiver);
-            } catch (Throwable ignored) {
-            }
-            mScreenReceiverRegistered = false;
+            mReceiversRegistered = false;
         }
         super.onDestroy();
     }

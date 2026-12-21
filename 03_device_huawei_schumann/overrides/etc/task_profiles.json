@@ -206,6 +206,30 @@
           }
         }
       ]
+    },
+    {
+      "Name": "PreferIdleSet",
+      "Actions": [
+        {
+          "Name": "SetAttribute",
+          "Params": {
+            "Name": "STunePreferIdle",
+            "Value": "1"
+          }
+        }
+      ]
+    },
+    {
+      "Name": "PreferIdleClear",
+      "Actions": [
+        {
+          "Name": "SetAttribute",
+          "Params": {
+            "Name": "STunePreferIdle",
+            "Value": "0"
+          }
+        }
+      ]
     }
   ]
 }

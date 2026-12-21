@@ -109,13 +109,13 @@ chown 0:0 "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc"
 chmod 0644 "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc"
 set_xattr "${MNT_DIR}/etc/init/init.schumann.charger_vm.rc" "u:object_r:vendor_configs_file:s0"
 
-echo "==> [1b/6] Installing Kirin 980 EAS/cpuset task_profiles.json & powerhint.json overrides"
-for cfg_json in task_profiles.json powerhint.json; do
-    cp -f "${REPO_ROOT}/03_device_huawei_schumann/overrides/etc/${cfg_json}" \
-        "${MNT_DIR}/etc/${cfg_json}"
-    chown 0:0 "${MNT_DIR}/etc/${cfg_json}"
-    chmod 0644 "${MNT_DIR}/etc/${cfg_json}"
-    set_xattr "${MNT_DIR}/etc/${cfg_json}" "u:object_r:vendor_configs_file:s0"
+echo "==> [1b/6] Installing Kirin 980 EAS/cpuset, PowerHAL, and EMUI 10 audio volume overrides"
+for cfg_file in task_profiles.json powerhint.json audio_policy_volumes.xml default_volume_tables.xml; do
+    cp -f "${REPO_ROOT}/03_device_huawei_schumann/overrides/etc/${cfg_file}" \
+        "${MNT_DIR}/etc/${cfg_file}"
+    chown 0:0 "${MNT_DIR}/etc/${cfg_file}"
+    chmod 0644 "${MNT_DIR}/etc/${cfg_file}"
+    set_xattr "${MNT_DIR}/etc/${cfg_file}" "u:object_r:vendor_configs_file:s0"
 done
 
 echo "==> [2/6] Fixing broken vendor init services & Android 17 fstab ext4 contextmount flags"
@@ -171,7 +171,7 @@ if [[ -f "${HWC_RC}" ]]; then
     set_xattr "${HWC_RC}" "u:object_r:vendor_configs_file:s0"
 fi
 
-# Confine lockscreen fingerprint polling daemon to A55 efficiency cluster (ServiceCapacityLow) instead of 2.6 GHz big cores
+# Match stock EMUI fingerprint@2.2-service priority (foreground cpuset 0-7 + schedtune boost) for responsive unlock
 FP_RC="${MNT_DIR}/etc/init/vendor.huawei.hardware.biometrics.fingerprint@2.1-service.rc"
 if [[ -f "${FP_RC}" ]]; then
     python3 - "${FP_RC}" <<'PY'
@@ -179,9 +179,11 @@ import re, sys
 p = sys.argv[1]
 txt = open(p, "r", encoding="utf-8").read()
 if re.search(r"^[ \t]*writepid[ \t]+", txt, flags=re.M):
-    txt = re.sub(r"^[ \t]*writepid[ \t]+[^\n]*", "    task_profiles ServiceCapacityLow", txt, flags=re.M)
-elif "task_profiles" not in txt:
-    txt = txt.rstrip() + "\n    task_profiles ServiceCapacityLow\n"
+    txt = re.sub(r"^[ \t]*writepid[ \t]+[^\n]*", "    task_profiles HighPerformance", txt, flags=re.M)
+elif re.search(r"^[ \t]*task_profiles[ \t]+", txt, flags=re.M):
+    txt = re.sub(r"^[ \t]*task_profiles[ \t]+[^\n]*", "    task_profiles HighPerformance", txt, flags=re.M)
+else:
+    txt = txt.rstrip() + "\n    task_profiles HighPerformance\n"
 open(p, "w", encoding="utf-8", newline="\n").write(txt)
 PY
     chown 0:0 "${FP_RC}"
@@ -198,40 +200,10 @@ txt = open(p, "r", encoding="utf-8").read()
 # Keep adaptor_voltage root-only (0640) so LineageOS FastCharge HAL reports supportedModes=0 (STATUS_OK)
 # and never resets official 9V/2A 18W FCP/USB-PD charging down to 5V on clean installs
 txt = re.sub(r"^[ \t]*(?:chmod|chown)[ \t]+[^\n]*/adaptor_voltage[ \t]*\n?", "", txt, flags=re.M)
-# Synchronize boot_completed EAS, schedutil, and big-cluster core_ctl responsiveness tunables
+# Allow non-system hardware monitors to read gpufreq cur_freq/available_frequencies (matching ddrfreq 0644)
 txt = re.sub(
-    r"(write[ \t]+/sys/devices/system/cpu/cpu0/cpufreq/schedutil/min_sample_time[ \t]+)59000",
-    r"\g<1>29000",
-    txt,
-)
-txt = re.sub(
-    r"(write[ \t]+/sys/devices/system/cpu/cpu4/cpufreq/schedutil/fast_ramp_up[ \t]+)0",
-    r"\g<1>1",
-    txt,
-)
-txt = re.sub(
-    r"(write[ \t]+/sys/devices/system/cpu/cpu6/cpufreq/schedutil/fast_ramp_up[ \t]+)0",
-    r"\g<1>1",
-    txt,
-)
-txt = re.sub(
-    r"(write[ \t]+/sys/devices/system/cpu/cpu6/cpufreq/schedutil/above_hispeed_delay[ \t]+)19000:2304000:79000:2420000:39000",
-    r"\g<1>19000:2304000:39000:2420000:19000",
-    txt,
-)
-txt = re.sub(
-    r"(write[ \t]+/sys/kernel/eas/capacity_margin[ \t]+)1560:1280:1280",
-    r"\g<1>1600:1280:1280",
-    txt,
-)
-txt = re.sub(
-    r"(write[ \t]+/sys/devices/system/cpu/cpu6/core_ctl/task_thres[ \t]+)4",
-    r"\g<1>2",
-    txt,
-)
-txt = re.sub(
-    r"(write[ \t]+/sys/devices/system/cpu/cpu6/core_ctl/open_thres[ \t]+)80",
-    r"\g<1>45",
+    r"(chmod[ \t]+)660([ \t]+/sys/class/devfreq/gpufreq/(?:cur_freq|available_frequencies))",
+    r"\g<1>0644\2",
     txt,
 )
 open(p, "w", encoding="utf-8", newline="\n").write(txt)
@@ -239,6 +211,12 @@ PY
     chown 0:0 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
     chmod 0644 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
     set_xattr "${MNT_DIR}/etc/init/hw/init.kirin980.rc" "u:object_r:vendor_configs_file:s0"
+fi
+
+if [[ -f "${MNT_DIR}/etc/fstab.kirin980" ]]; then
+    # Cap ZRAM from 80% (2.87 GiB) down to 1.5 GiB (stock 4 GiB Kirin 980 balance) to avoid swap thrashing
+    sed -i -E 's/zramsize=80%/zramsize=1610612736/g' "${MNT_DIR}/etc/fstab.kirin980"
+    set_xattr "${MNT_DIR}/etc/fstab.kirin980" "u:object_r:vendor_configs_file:s0"
 fi
 
 if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
@@ -301,7 +279,8 @@ if [[ -f "${MNT_DIR}/build.prop" ]]; then
     else
         printf "\nro.surface_flinger.running_without_sync_framework=false\n" >> "${MNT_DIR}/build.prop"
     fi
-    if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
+
+if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
         # Core-domain properties cannot be set by vendor_init under Treble SELinux Enforcing;
         # strip them from /vendor/build.prop and hand them off to /system_ext/etc/build.prop.
         python3 - "${MNT_DIR}/build.prop" "${VENDOR_RELOCATED_PROPS_OUT:-}" <<'PY'
@@ -323,6 +302,9 @@ core_only_keys = {
 relocated = {
     "sys.brightness.disable_gamma_conversion": "true",
     "ro.audio.monitorRotation": "true",
+    "dalvik.vm.heaptargetutilization": "0.75",
+    "dalvik.vm.heapminfree": "2m",
+    "dalvik.vm.heapmaxfree": "8m",
 }
 kept = []
 for raw_line in open(build_prop_path, "r", encoding="utf-8", errors="surrogateescape"):
@@ -358,6 +340,27 @@ PY
     else
         printf "ro.hardware.fingerprint=schumann\n" >> "${MNT_DIR}/build.prop"
     fi
+    python3 - "${MNT_DIR}/build.prop" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8", errors="surrogateescape").read()
+lmk_props = {
+    "ro.lmk.use_minfree_levels": "false",
+    "ro.lmk.thrashing_limit": "40",
+    "ro.lmk.thrashing_limit_critical": "80",
+    "ro.lmk.swap_free_low_percentage": "20",
+    "ro.lmk.psi_partial_stall_ms": "70",
+    "ro.lmk.psi_complete_stall_ms": "500",
+    "ro.lmk.kill_heaviest_task": "true",
+}
+for k, v in lmk_props.items():
+    pat = re.compile(rf"^{re.escape(k)}=.*$", re.M)
+    if pat.search(txt):
+        txt = pat.sub(f"{k}={v}", txt)
+    else:
+        txt = txt.rstrip("\n") + f"\n{k}={v}\n"
+open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(txt)
+PY
     set_xattr "${MNT_DIR}/build.prop" "u:object_r:vendor_file:s0"
 fi
 
@@ -368,16 +371,16 @@ chown 0:0 "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
 chmod 0644 "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
 set_xattr "${MNT_DIR}/lib64/hw/fingerprint.schumann.so" "u:object_r:vendor_file:s0"
 
-echo "==> [4c/6] Enabling ODM Dolby Atmos DAP effect & fixing Wi-Fi-only SCM-W09 GNSS cellular AGNSS timeout"
+echo "==> [4c/6] Enabling ODM Dolby Atmos Quad wrapper (libswdap_quad -> libhuaweiprocessing.so) & GNSS fixes"
 if [[ -f "${MNT_DIR}/etc/audio_effects.xml" ]]; then
     python3 - "${MNT_DIR}/etc/audio_effects.xml" <<'PY'
-import sys
+import re, sys
 p = sys.argv[1]
 txt = open(p, "r", encoding="utf-8").read()
 if 'name="dap"' not in txt:
     txt = txt.replace(
         "<libraries>\n",
-        '<libraries>\n        <library name="dap" path="libswdap.so"/>\n',
+        '<libraries>\n        <library name="dap" path="libhuaweiprocessing.so"/>\n',
         1,
     )
     txt = txt.replace(
@@ -385,13 +388,20 @@ if 'name="dap"' not in txt:
         '<effects>\n        <effect name="dap" library="dap" uuid="9d4921da-8225-4f29-aefa-39537a04bcaa"/>\n',
         1,
     )
-    open(p, "w", encoding="utf-8", newline="\n").write(txt)
+else:
+    txt = re.sub(r'<library\s+name="dap"\s+path="[^"]*"\s*/>', '<library name="dap" path="libhuaweiprocessing.so"/>', txt)
+open(p, "w", encoding="utf-8", newline="\n").write(txt)
 PY
     chown 0:0 "${MNT_DIR}/etc/audio_effects.xml"
     chmod 0644 "${MNT_DIR}/etc/audio_effects.xml"
     set_xattr "${MNT_DIR}/etc/audio_effects.xml" "u:object_r:vendor_configs_file:s0"
 fi
 mkdir -p "${MNT_DIR}/lib64/soundfx"
+cp -f "${REPO_ROOT}/03_device_huawei_schumann/dolby_atmos/swdap_quad/libswdap_quad.so" \
+    "${MNT_DIR}/lib64/soundfx/libhuaweiprocessing.so"
+chown 0:0 "${MNT_DIR}/lib64/soundfx/libhuaweiprocessing.so"
+chmod 0644 "${MNT_DIR}/lib64/soundfx/libhuaweiprocessing.so"
+set_xattr "${MNT_DIR}/lib64/soundfx/libhuaweiprocessing.so" "u:object_r:vendor_file:s0"
 ln -sfn /odm/lib64/soundfx/libswdap.so "${MNT_DIR}/lib64/soundfx/libswdap.so"
 chown -h 0:0 "${MNT_DIR}/lib64/soundfx/libswdap.so"
 if command -v setfattr >/dev/null 2>&1; then

@@ -36,9 +36,12 @@ on early-boot
     chmod 0666 /sys/devices/virtual/graphics/fb0/rgb
 
 on post-fs-data
-    # ~38 MiB order-0 free buffer headroom without waking kswapd excessively
+    # Balanced VM watermarks & disable EMUI rcc background compression fighting Android lmkd/zram
+    write /sys/kernel/rcc/enable 0
+    write /proc/sys/vm/swappiness 40
+    write /proc/sys/vm/vfs_cache_pressure 60
     write /proc/sys/vm/min_free_kbytes 16384
-    write /proc/sys/vm/watermark_scale_factor 50
+    write /proc/sys/vm/watermark_scale_factor 20
     write /proc/sys/vm/extra_free_kbytes 12288
 
     # Ensure /data/vendor/media has vendor_dolby_data_file label before dms-hal-1-0 initializes dax_sqlite3.db
@@ -59,19 +62,94 @@ on charger
     class_start charger
 
 on property:sys.boot_completed=1
-    # Kirin 980 EAS & schedutil tuning for SurfaceFlinger/HWC & UI responsiveness
+    # Re-apply balanced VM watermarks after AMS DisplayManager extra_free_kbytes override
+    write /sys/kernel/rcc/enable 0
+    write /proc/sys/vm/swappiness 40
+    write /proc/sys/vm/vfs_cache_pressure 60
+    write /proc/sys/vm/watermark_scale_factor 20
+    write /proc/sys/vm/extra_free_kbytes 12288
+
+    # Match ddrfreq 0644 readability so GPU frequency can be read by monitoring apps
+    chmod 0644 /sys/class/devfreq/gpufreq/cur_freq
+    chmod 0644 /sys/class/devfreq/gpufreq/available_frequencies
+
+    # Allow PowerHAL (libperfmgr) to manage schedutil rate limits after governor init
+    chown system system /sys/devices/system/cpu/cpufreq/policy0/schedutil/up_rate_limit_us
+    chown system system /sys/devices/system/cpu/cpufreq/policy0/schedutil/down_rate_limit_us
+    chown system system /sys/devices/system/cpu/cpufreq/policy4/schedutil/up_rate_limit_us
+    chown system system /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us
+    chown system system /sys/devices/system/cpu/cpufreq/policy6/schedutil/up_rate_limit_us
+    chown system system /sys/devices/system/cpu/cpufreq/policy6/schedutil/down_rate_limit_us
+    chmod 0664 /sys/devices/system/cpu/cpufreq/policy0/schedutil/up_rate_limit_us
+    chmod 0664 /sys/devices/system/cpu/cpufreq/policy0/schedutil/down_rate_limit_us
+    chmod 0664 /sys/devices/system/cpu/cpufreq/policy4/schedutil/up_rate_limit_us
+    chmod 0664 /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us
+    chmod 0664 /sys/devices/system/cpu/cpufreq/policy6/schedutil/up_rate_limit_us
+    chmod 0664 /sys/devices/system/cpu/cpufreq/policy6/schedutil/down_rate_limit_us
+
+    # Allow background apps (including background music decoders) to spill onto mid A76 cores
+    # when little cores 0-3 are contended by foreground load, while reserving big cores 6-7
+    write /dev/cpuset/background/cpus 0-5
+
+    # Stock EMUI 10 Kirin 980 EAS, schedutil & core_ctl tuning (init.kirin980.rc)
     write /dev/stune/foreground/schedtune.prefer_idle 1
     write /dev/stune/foreground/schedtune.boost 5
     write /dev/stune/top-app/schedtune.prefer_idle 1
     write /dev/stune/top-app/schedtune.boost 10
-    write /sys/kernel/eas/capacity_margin 1600:1280:1280
+    write /sys/kernel/eas/capacity_margin 1560:1280:1280
+    write /sys/kernel/eas/task_boost_limit 460
     write /sys/kernel/eas/up_migration_util_filter 18
-    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/min_sample_time 29000
-    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/fast_ramp_up 1
-    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/fast_ramp_up 1
-    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/above_hispeed_delay 19000:2304000:39000:2420000:19000
-    write /sys/devices/system/cpu/cpu6/core_ctl/task_thres 2
-    write /sys/devices/system/cpu/cpu6/core_ctl/open_thres 45
+
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/go_hispeed_load 95
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/hispeed_freq 1248000
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/target_loads 75:980000:80:1152000:85:1325000:90:1421000:95
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/above_hispeed_delay 19000
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/min_sample_time 59000
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/boostpulse_duration 160000
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/fast_ramp_down 1
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/fast_ramp_up 1
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/up_rate_limit_us 500
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/down_rate_limit_us 10000
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/io_is_busy 1
+
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/go_hispeed_load 95
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/hispeed_freq 1306000
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/target_loads 80:1114000:85:1306000:90:1920000:95
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/above_hispeed_delay 19000
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/min_sample_time 19000
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/timer_slack 39000
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/fast_ramp_down 1
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/fast_ramp_up 0
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/up_rate_limit_us 500
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/down_rate_limit_us 10000
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/io_is_busy 1
+
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/go_hispeed_load 95
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/hispeed_freq 1767000
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/target_loads 85:1671000:90:1959000:96
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/above_hispeed_delay 19000:2304000:79000:2420000:39000
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/min_sample_time 19000
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/timer_slack 39000
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/fast_ramp_down 1
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/fast_ramp_up 0
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/up_rate_limit_us 500
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/down_rate_limit_us 15000
+    write /sys/devices/system/cpu/cpu6/cpufreq/schedutil/io_is_busy 1
+
+    write /sys/devices/system/cpu/cpu4/core_ctl/min_cpus 2
+    write /sys/devices/system/cpu/cpu4/core_ctl/task_thres 4
+    write /sys/devices/system/cpu/cpu4/core_ctl/offline_delay_ms 80
+
+    write /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 0
+    write /sys/devices/system/cpu/cpu6/core_ctl/task_thres 4
+    write /sys/devices/system/cpu/cpu6/core_ctl/open_thres 80
+    write /sys/devices/system/cpu/cpu6/core_ctl/close_thres 30
+    write /sys/devices/system/cpu/cpu6/core_ctl/offline_delay_ms 90
+    write /sys/devices/system/cpu/cpu6/core_ctl/update_interval_ms 19
+
+on property:sys.sysctl.extra_free_kbytes=48000
+    write /proc/sys/vm/extra_free_kbytes 12288
+    write /proc/sys/vm/watermark_scale_factor 20
 
 # Persistent toggle for Wi-Fi behavior during screen-off sleep (default in kernel: Y / always stay connected)
 on property:persist.vendor.wifi.keep_on_in_sleep=0

@@ -85,8 +85,13 @@ public final class DolbyController {
 
     private static AudioEffect sDapEffect;
     private static Method sSetParamMethod;
+    private static volatile boolean sLastEffectApplied = false;
 
     private DolbyController() {}
+
+    public static boolean isLastEffectApplied() {
+        return sLastEffectApplied;
+    }
 
     private static Context storageContext(Context ctx) {
         Context dps = ctx.createDeviceProtectedStorageContext();
@@ -552,53 +557,63 @@ public final class DolbyController {
     private static void applySwDapEffect(boolean enabled, int routePort, String tuningName,
                                          int dmsProfId, int ieqDapPreset, boolean geqActive,
                                          int[] eq20, int rot) {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            try {
-                if (sDapEffect == null) {
-                    sDapEffect = AudioEffect.class
-                            .getConstructor(UUID.class, UUID.class, int.class, int.class)
-                            .newInstance(EFFECT_TYPE_DAP, EFFECT_UUID_DAP, 0, 0);
-                }
-                if (sSetParamMethod == null) {
-                    sSetParamMethod = AudioEffect.class.getMethod(
-                            "setParameter", byte[].class, byte[].class);
-                }
-
-                /* Update screen rotation angle (0x21) and bypass state (0x12) */
-                invokeSetIntParam(EFFECT_PARAM_SET_ROTATION_ANGLE, rot);
-                invokeSetIntParam(EFFECT_PARAM_SET_BYPASS, enabled ? 0 : 1);
-
-                /* Select factory endpoint/orientation/volume tuning in DsManager (0x04) */
-                byte[] nameBytes = tuningName.getBytes(StandardCharsets.US_ASCII);
-                ByteBuffer tuneBuf = ByteBuffer.allocate(4 + nameBytes.length)
-                        .order(ByteOrder.LITTLE_ENDIAN);
-                tuneBuf.putInt(routePort);
-                tuneBuf.put(nameBytes);
-                invokeSetRawParam(EFFECT_PARAM_SET_SELECTED_TUNING_DEVICE, tuneBuf.array());
-
-                /* Select DsManager DS_ON state (0x00000000) and factory profile 0/1/2 (0x0A000000) */
-                invokeDmsCommand(DMS_OP_SET_DS_ON, enabled ? 1 : 0);
-                if (enabled) {
-                    invokeDmsCommand(DMS_OP_SET_SELECTED_PROFILE, dmsProfId);
-                    if (dmsProfId == DMS_PROFILE_MUSIC) {
-                        invokeDmsDapParam(DMS_PROFILE_MUSIC, DS_PARAM_IEQ_PRESET,
-                                new int[]{ieqDapPreset});
-                        invokeDmsDapPortParam(DMS_PROFILE_MUSIC, routePort, DS_PARAM_GEQ_ENABLE,
-                                new int[]{geqActive ? 1 : 0});
-                        invokeDmsDapParam(DMS_PROFILE_MUSIC, DS_PARAM_GEQ_BAND_GAINS, eq20);
+        boolean applied = false;
+        try {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    if (sDapEffect == null) {
+                        sDapEffect = AudioEffect.class
+                                .getConstructor(UUID.class, UUID.class, int.class, int.class)
+                                .newInstance(EFFECT_TYPE_DAP, EFFECT_UUID_DAP, 0, 0);
                     }
-                }
+                    if (sSetParamMethod == null) {
+                        sSetParamMethod = AudioEffect.class.getMethod(
+                                "setParameter", byte[].class, byte[].class);
+                    }
 
-                int rc = sDapEffect.setEnabled(enabled);
-                if (rc < 0 && attempt == 0) {
+                    /* Enable/disable effect first so fresh AudioEffect instances accept parameters */
+                    int rc = sDapEffect.setEnabled(enabled);
+                    if (rc < 0 && attempt == 0) {
+                        releaseEffectQuietly();
+                        continue;
+                    }
+                    if (rc < 0) {
+                        return;
+                    }
+
+                    /* Update screen rotation angle (0x21) and bypass state (0x12) */
+                    invokeSetIntParam(EFFECT_PARAM_SET_ROTATION_ANGLE, rot);
+                    invokeSetIntParam(EFFECT_PARAM_SET_BYPASS, enabled ? 0 : 1);
+
+                    /* Select factory endpoint/orientation/volume tuning in DsManager (0x04) */
+                    byte[] nameBytes = tuningName.getBytes(StandardCharsets.US_ASCII);
+                    ByteBuffer tuneBuf = ByteBuffer.allocate(4 + nameBytes.length)
+                            .order(ByteOrder.LITTLE_ENDIAN);
+                    tuneBuf.putInt(routePort);
+                    tuneBuf.put(nameBytes);
+                    invokeSetRawParam(EFFECT_PARAM_SET_SELECTED_TUNING_DEVICE, tuneBuf.array());
+
+                    /* Select DsManager DS_ON state (0x00000000) and factory profile 0/1/2 (0x0A000000) */
+                    invokeDmsCommand(DMS_OP_SET_DS_ON, enabled ? 1 : 0);
+                    if (enabled) {
+                        invokeDmsCommand(DMS_OP_SET_SELECTED_PROFILE, dmsProfId);
+                        if (dmsProfId == DMS_PROFILE_MUSIC) {
+                            invokeDmsDapParam(DMS_PROFILE_MUSIC, DS_PARAM_IEQ_PRESET,
+                                    new int[]{ieqDapPreset});
+                            invokeDmsDapPortParam(DMS_PROFILE_MUSIC, routePort, DS_PARAM_GEQ_ENABLE,
+                                    new int[]{geqActive ? 1 : 0});
+                            invokeDmsDapParam(DMS_PROFILE_MUSIC, DS_PARAM_GEQ_BAND_GAINS, eq20);
+                        }
+                    }
+                    applied = true;
+                    return;
+                } catch (Throwable t) {
+                    Log.w(TAG, "SW DAP effect sync attempt " + attempt + ": " + t.getMessage());
                     releaseEffectQuietly();
-                    continue;
                 }
-                return;
-            } catch (Throwable t) {
-                Log.w(TAG, "SW DAP effect sync attempt " + attempt + ": " + t.getMessage());
-                releaseEffectQuietly();
             }
+        } finally {
+            sLastEffectApplied = applied;
         }
     }
 

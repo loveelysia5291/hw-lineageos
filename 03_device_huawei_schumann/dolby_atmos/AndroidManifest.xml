@@ -53,9 +53,6 @@
                 android:name="com.android.settings.summary"
                 android:resource="@string/dolby_settings_summary" />
             <meta-data
-                android:name="com.android.settings.icon"
-                android:resource="@drawable/ic_dolby_settings" />
-            <meta-data
                 android:name="com.android.settings.order"
                 android:value="-35" />
         </activity>
@@ -79,9 +76,6 @@
             <meta-data
                 android:name="com.android.settings.summary"
                 android:resource="@string/color_mode_settings_summary" />
-            <meta-data
-                android:name="com.android.settings.icon"
-                android:resource="@drawable/ic_display_color" />
             <meta-data
                 android:name="com.android.settings.order"
                 android:value="-25" />
@@ -113,6 +107,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

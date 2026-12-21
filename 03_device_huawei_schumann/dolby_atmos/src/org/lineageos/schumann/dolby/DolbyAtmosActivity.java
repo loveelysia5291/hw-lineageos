@@ -192,7 +192,7 @@ public final class DolbyAtmosActivity extends Activity {
         mDark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         int bgPage = mDark ? Color.parseColor("#000000") : Color.parseColor("#FFFFFF");
-        int bgDivider = mDark ? Color.parseColor("#17171A") : Color.parseColor("#F2F3F5");
+        int bgDivider = mDark ? Color.parseColor("#1FFFFFFF") : Color.parseColor("#14000000");
         int textPrimary = mDark ? Color.parseColor("#F0F0F0") : Color.parseColor("#191919");
         int textSecondary = mDark ? Color.parseColor("#999999") : Color.parseColor("#666666");
 
@@ -330,7 +330,7 @@ public final class DolbyAtmosActivity extends Activity {
         mRadioSmart = new EmuiRadioView(this, mDark);
         mRowSmart = buildModeRow(
                 "智慧",
-                "識別內容並自動調節，以提供最佳音效",
+                "辨識內容並自動調整，以提供最佳音效",
                 mTitleSmart, mSubSmart, mRadioSmart,
                 DolbyController.PROFILE_SMART);
         mModeContainer.addView(mRowSmart);
@@ -416,8 +416,11 @@ public final class DolbyAtmosActivity extends Activity {
     private View makeSectionStrip(int bgDivider) {
         View strip = new View(this);
         strip.setBackgroundColor(bgDivider);
-        strip.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(10)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.75f)));
+        lp.setMarginStart(dp(24));
+        lp.setMarginEnd(dp(24));
+        strip.setLayoutParams(lp);
         return strip;
     }
 
@@ -448,7 +451,9 @@ public final class DolbyAtmosActivity extends Activity {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setImageResource(icons[i]);
             mIeqIcons[i] = iv;
-            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(112), dp(42));
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(60));
+            iconLp.gravity = Gravity.CENTER_HORIZONTAL;
             card.addView(iv, iconLp);
 
             LinearLayout labelRow = new LinearLayout(this);
@@ -461,7 +466,7 @@ public final class DolbyAtmosActivity extends Activity {
             EmuiRadioView rv = new EmuiRadioView(this, mDark);
             mIeqRadios[i] = rv;
             LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(dp(18), dp(18));
-            rLp.setMarginEnd(dp(6));
+            rLp.setMarginEnd(dp(4));
             labelRow.addView(rv, rLp);
 
             TextView tv = new TextView(this);
@@ -503,7 +508,7 @@ public final class DolbyAtmosActivity extends Activity {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
                 if (i > 0) {
-                    lp.setMarginStart(dp(8));
+                    lp.setMarginStart(dp(24));
                 }
                 row.addView(mIeqCards[i], lp);
             }

@@ -44,15 +44,17 @@
                 "500",
                 "2000"
             ],
+            "DefaultIndex": 0,
             "ResetOnInit": true
         },
         {
             "Name": "CPULittleClusterDownRateLimit",
             "Path": "/sys/devices/system/cpu/cpufreq/policy0/schedutil/down_rate_limit_us",
             "Values": [
-                "20000",
+                "10000",
                 "2000"
             ],
+            "DefaultIndex": 0,
             "ResetOnInit": true
         },
         {
@@ -101,6 +103,7 @@
                 "500",
                 "2000"
             ],
+            "DefaultIndex": 0,
             "ResetOnInit": true
         },
         {
@@ -110,6 +113,7 @@
                 "10000",
                 "2000"
             ],
+            "DefaultIndex": 0,
             "ResetOnInit": true
         },
         {
@@ -160,15 +164,17 @@
                 "500",
                 "2000"
             ],
+            "DefaultIndex": 0,
             "ResetOnInit": true
         },
         {
             "Name": "CPUBigClusterDownRateLimit",
             "Path": "/sys/devices/system/cpu/cpufreq/policy6/schedutil/down_rate_limit_us",
             "Values": [
-                "10000",
+                "15000",
                 "2000"
             ],
+            "DefaultIndex": 0,
             "ResetOnInit": true
         },
         {
@@ -254,9 +260,10 @@
             "Values": [
                 "100",
                 "40",
+                "25",
                 "10"
             ],
-            "DefaultIndex": 2,
+            "DefaultIndex": 3,
             "ResetOnInit": true
         },
         {
@@ -267,9 +274,10 @@
                 "50",
                 "40",
                 "20",
+                "10",
                 "5"
             ],
-            "DefaultIndex": 4,
+            "DefaultIndex": 5,
             "ResetOnInit": true
         },
         {
@@ -290,6 +298,16 @@
             ],
             "DefaultIndex": 0,
             "HoldFd": true
+        },
+        {
+            "Name": "IPASustainablePower",
+            "Path": "/sys/class/thermal/thermal_zone0/sustainable_power",
+            "Values": [
+                "10000",
+                "4500"
+            ],
+            "DefaultIndex": 1,
+            "ResetOnInit": true
         },
         {
             "Name": "PMQoSCpuDmaLatency",
@@ -332,56 +350,62 @@
         {
             "PowerHint": "INTERACTION",
             "Node": "CPULittleClusterMinFreq",
-            "Duration": 500,
-            "Value": "1421000"
+            "Duration": 1200,
+            "Value": "1152000"
         },
         {
             "PowerHint": "INTERACTION",
             "Node": "CPUMiddleClusterMinFreq",
-            "Duration": 500,
-            "Value": "1517000"
+            "Duration": 1200,
+            "Value": "1306000"
         },
         {
             "PowerHint": "INTERACTION",
             "Node": "CPUBigClusterMinFreq",
-            "Duration": 500,
-            "Value": "1767000"
+            "Duration": 1200,
+            "Value": "1671000"
         },
         {
             "PowerHint": "INTERACTION",
             "Node": "CPUBigClusterCoreCtlMinCpus",
-            "Duration": 500,
+            "Duration": 1200,
             "Value": "1"
         },
         {
             "PowerHint": "INTERACTION",
             "Node": "DDRMinFreq",
-            "Duration": 500,
+            "Duration": 1200,
             "Value": "1244000000"
         },
         {
             "PowerHint": "INTERACTION",
             "Node": "GPUMinFreq",
-            "Duration": 500,
+            "Duration": 1200,
             "Value": "332000000"
         },
         {
             "PowerHint": "INTERACTION",
             "Node": "EASSchedBoost",
-            "Duration": 500,
+            "Duration": 1200,
             "Value": "1"
         },
         {
             "PowerHint": "INTERACTION",
             "Node": "TASchedtuneBoost",
-            "Duration": 500,
-            "Value": "40"
+            "Duration": 1200,
+            "Value": "25"
         },
         {
             "PowerHint": "INTERACTION",
             "Node": "FGSchedtuneBoost",
-            "Duration": 500,
-            "Value": "20"
+            "Duration": 1200,
+            "Value": "10"
+        },
+        {
+            "PowerHint": "INTERACTION",
+            "Node": "IPASustainablePower",
+            "Duration": 1200,
+            "Value": "10000"
         },
         {
             "PowerHint": "INTERACTIVE",
@@ -393,7 +417,7 @@
             "PowerHint": "INTERACTIVE",
             "Node": "CPULittleClusterDownRateLimit",
             "Duration": 0,
-            "Value": "20000"
+            "Value": "10000"
         },
         {
             "PowerHint": "INTERACTIVE",
@@ -417,7 +441,7 @@
             "PowerHint": "INTERACTIVE",
             "Node": "CPUBigClusterDownRateLimit",
             "Duration": 0,
-            "Value": "10000"
+            "Value": "15000"
         },
         {
             "PowerHint": "LAUNCH",
@@ -480,10 +504,28 @@
             "Value": "2c"
         },
         {
+            "PowerHint": "LAUNCH",
+            "Node": "IPASustainablePower",
+            "Duration": 2500,
+            "Value": "10000"
+        },
+        {
             "PowerHint": "AUDIO_STREAMING_LOW_LATENCY",
             "Node": "PowerHALAudioState",
             "Duration": 0,
             "Value": "AUDIO_STREAMING_LOW_LATENCY"
+        },
+        {
+            "PowerHint": "AUDIO_STREAMING_LOW_LATENCY",
+            "Node": "PMQoSCpuDmaLatency",
+            "Duration": 0,
+            "Value": "66"
+        },
+        {
+            "PowerHint": "AUDIO_STREAMING_LOW_LATENCY",
+            "Node": "CPULittleClusterMinFreq",
+            "Duration": 0,
+            "Value": "980000"
         },
         {
             "PowerHint": "SUSTAINED_PERFORMANCE",
@@ -514,6 +556,12 @@
             "Node": "DDRMinFreq",
             "Duration": 0,
             "Value": "1244000000"
+        },
+        {
+            "PowerHint": "EXPENSIVE_RENDERING",
+            "Node": "IPASustainablePower",
+            "Duration": 0,
+            "Value": "10000"
         }
     ]
 }

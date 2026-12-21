@@ -122,6 +122,9 @@ KERNEL_MAKE_ARGS=(
 )
 
 make "${KERNEL_MAKE_ARGS[@]}" merge_kirin980_defconfig
+# Disable legacy in-kernel lowmemorykiller so Android 17 userspace lmkd uses PSI memory monitors
+sed -i 's/^CONFIG_ANDROID_LOW_MEMORY_KILLER=y/# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set/' "${KOUT}/.config"
+make "${KERNEL_MAKE_ARGS[@]}" olddefconfig
 make "${KERNEL_MAKE_ARGS[@]}" -j"${JOBS}" Image Image.gz
 
 if [[ ! -f "${KOUT}/arch/arm64/boot/Image.gz" || ! -f "${KOUT}/arch/arm64/boot/Image" ]]; then

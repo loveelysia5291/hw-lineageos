@@ -15,7 +15,10 @@ PRODUCT_PACKAGES += \
 # and powerhint.json (DDR/GPU/core_ctl interactive responsiveness without global root stune boost)
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/etc/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json \
-    $(LOCAL_PATH)/etc/powerhint.json:$(TARGET_COPY_OUT_VENDOR)/etc/powerhint.json
+    $(LOCAL_PATH)/etc/powerhint.json:$(TARGET_COPY_OUT_VENDOR)/etc/powerhint.json \
+    $(LOCAL_PATH)/etc/audio_policy_volumes.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_volumes.xml \
+    $(LOCAL_PATH)/etc/default_volume_tables.xml:$(TARGET_COPY_OUT_VENDOR)/etc/default_volume_tables.xml \
+    $(LOCAL_PATH)/vintf/android.hardware.thermal@1.0-service.xml:$(TARGET_COPY_OUT_VENDOR)/etc/vintf/manifest/android.hardware.thermal@1.0-service.xml
 
 # Ensure device/huawei/kirin980 includes the updated init.usb.kirin980.rc and
 # ueventd.kirin980.rc (with /dev/graphics/fb0 0660 system graphics), and verify
