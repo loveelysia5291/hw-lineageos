@@ -373,6 +373,16 @@ chown 0:0 "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
 chmod 0644 "${MNT_DIR}/lib64/hw/fingerprint.schumann.so"
 set_xattr "${MNT_DIR}/lib64/hw/fingerprint.schumann.so" "u:object_r:vendor_file:s0"
 
+# Strip raw finger-up/down codes 117/118 (F8/F9) that fp_dev emits on spurious
+# finger-detect IRQs; without a consuming KeyHandler, F9 cancels Power button
+# short-presses in SingleKeyGestureDetector on lockscreen.
+if [[ -f "${MNT_DIR}/usr/keylayout/fingerprint.kl" ]]; then
+    sed -i -E '/^key[[:space:]]+(117|118)\b/d' "${MNT_DIR}/usr/keylayout/fingerprint.kl"
+    chown 0:0 "${MNT_DIR}/usr/keylayout/fingerprint.kl"
+    chmod 0644 "${MNT_DIR}/usr/keylayout/fingerprint.kl"
+    set_xattr "${MNT_DIR}/usr/keylayout/fingerprint.kl" "u:object_r:vendor_keylayout_file:s0"
+fi
+
 echo "==> [4c/6] Enabling ODM Dolby Atmos Quad wrapper (libswdap_quad -> libhuaweiprocessing.so) & GNSS fixes"
 if [[ -f "${MNT_DIR}/etc/audio_effects.xml" ]]; then
     python3 - "${MNT_DIR}/etc/audio_effects.xml" <<'PY'

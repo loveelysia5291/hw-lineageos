@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="android_start_title">平板电脑正在启动…</string>
+    <string name="android_upgrading_title">平板电脑正在更新…</string>
+    <string name="shutdown_confirm">您的平板电脑即将关机。</string>
+</resources>

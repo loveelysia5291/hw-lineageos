@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Tue, 22 Dec 2026 21:30:00 +0800
+Subject: [PATCH 13/13] fingerprint: drop raw 117/118 touch-key spam breaking Power short-press
+
+Huawei's stock fingerprint HAL calls FP_IOC_CMD_SEND_UEVENT with raw
+finger-down/up event codes 118/117 on every wait_finger_down cycle.
+Because spurious finger-detect IRQs fire ~8x/sec while the screen is on
+and LineageOS has no consuming KeyHandler for F8/F9, event=118 injects
+KEYCODE_F9 into SingleKeyGestureDetector between Power ACTION_DOWN and
+ACTION_UP, causing lockscreen Power short-presses to be dropped.
+
+Drop raw 117/118 in fingerprint_input_report() while keeping all actual
+navigation/gesture key codes intact.
+---
+ drivers/huawei_platform/sensor/fingerprint/fingerprint.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
+--- a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
++++ b/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
+@@ -1190,6 +1190,14 @@ static void fingerprint_input_report(struct fp_data *fp, int event)
+ {
+ 	int lst_in_range_status = (int)TS_PEN_OUT_RANGE;
+ 
++	/*
++	 * Suppress raw finger-up/down codes (117/118) emitted by fp_dev on every
++	 * wait_finger_down wakeup so KEYCODE_F9 spam cannot cancel Power button
++	 * SingleKeyGestureDetector short-presses on lockscreen.
++	 */
++	if (event == 117 || event == 118)
++		return;
++
+ 	if (fp->pen_anti_enable) {
+ 		lst_in_range_status = atomic_read(&g_pen_in_range_status);
+ 		if (lst_in_range_status == TS_PEN_IN_RANGE) {
+-- 
+2.43.0

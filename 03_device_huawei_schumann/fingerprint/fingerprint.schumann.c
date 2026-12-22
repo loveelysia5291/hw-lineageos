@@ -67,12 +67,16 @@ extern int __android_log_print(int prio, const char *tag, const char *fmt, ...);
 
 /* Screen-ON adaptive post-capture idle backoff tiers (ms) */
 #define SCHUMANN_ON_FAST_MS     0
-#define SCHUMANN_ON_MEDIUM_MS   15
-#define SCHUMANN_ON_IDLE_MS     35
+#define SCHUMANN_ON_MEDIUM_MS   20
+#define SCHUMANN_ON_IDLE_MS     50
 
-/* Screen-OFF low-power standby tiers (ms) — interrupted immediately by irq POLLPRI */
-#define SCHUMANN_OFF_RECENT_MS  150
-#define SCHUMANN_OFF_STANDBY_MS 800
+/*
+ * Screen-OFF standby tiers (ms). Kept well below kernel FPC_TTW_HOLD_TIME
+ * (1200 ms) and normal touch duration so quick screen-off unlock/reject taps
+ * are never missed while fp_dev holds irq_enabled=0 between captures.
+ */
+#define SCHUMANN_OFF_RECENT_MS  40
+#define SCHUMANN_OFF_STANDBY_MS 120
 
 #define SCHUMANN_WAKE_RESET_GAP_MS 1800ULL
 

@@ -26,7 +26,7 @@ jobs:
 
       - name: Validate shell scripts, Python tools, modern secilc 3.8+ build & LF line endings
         run: |
-          for f in 06_build_automation/*.sh 06_build_automation/*.py 06_build_automation/keys/*.pem 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 03_device_huawei_schumann/overrides/etc/*.json 03_device_huawei_schumann/overrides/displayconfig/*.xml 03_device_huawei_schumann/fingerprint/*.c 03_device_huawei_schumann/gpu_bpf_compat/*.c 03_device_huawei_schumann/dolby_atmos/*.xml 03_device_huawei_schumann/dolby_atmos/res/*/*.xml 03_device_huawei_schumann/dolby_atmos/src/org/lineageos/schumann/dolby/*.java 04_sepolicy/vendor/file_contexts; do
+          for f in 06_build_automation/*.sh 06_build_automation/*.py 06_build_automation/keys/*.pem 02_kernel_huawei_kirin980/*.patch 03_device_huawei_schumann/overrides/rootdir/etc/*.rc 03_device_huawei_schumann/overrides/etc/*.json 03_device_huawei_schumann/overrides/displayconfig/*.xml 03_device_huawei_schumann/fingerprint/*.c 03_device_huawei_schumann/gpu_bpf_compat/*.c 03_device_huawei_schumann/dolby_atmos/*.xml 03_device_huawei_schumann/dolby_atmos/res/*/*.xml 03_device_huawei_schumann/dolby_atmos/src/org/lineageos/schumann/dolby/*.java 03_device_huawei_schumann/tablet_rro/*.xml 03_device_huawei_schumann/tablet_rro/res/*/*.xml 04_sepolicy/vendor/file_contexts; do
             if grep -q $'\r' "${f}"; then
               echo "::error::CRLF detected in ${f}"
               exit 1
@@ -42,6 +42,8 @@ jobs:
           aarch64-linux-gnu-readelf -h "${RUNNER_TEMP}/gpu_bpf_compat" | grep -q "AArch64"
           bash 06_build_automation/build_huawei_dolby_apk.sh "${RUNNER_TEMP}/HuaweiDolbyAtmos.apk"
           test -s "${RUNNER_TEMP}/HuaweiDolbyAtmos.apk"
+          bash 06_build_automation/build_tablet_rro_apk.sh "${RUNNER_TEMP}/SchumannTabletStringsOverlay.apk"
+          test -s "${RUNNER_TEMP}/SchumannTabletStringsOverlay.apk"
           python3 -m py_compile \
             06_build_automation/compile_split_sepolicy.py \
             06_build_automation/git_push_and_build.py \
