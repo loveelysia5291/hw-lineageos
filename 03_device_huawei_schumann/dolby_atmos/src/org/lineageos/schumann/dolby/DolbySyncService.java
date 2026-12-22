@@ -147,7 +147,6 @@ public final class DolbySyncService extends Service {
         mDisplayManager = getSystemService(DisplayManager.class);
 
         DisplayColorController.applyAll(this);
-        ensureFourChannelMicInput();
         mLastRotation = DolbyController.getDisplayRotationDegrees(this);
         mLastVolumeTier = DolbyController.getVolumeTier(mAudioManager);
         scheduleDolbySync();
@@ -182,18 +181,7 @@ public final class DolbySyncService extends Service {
         syncRotationIfNeeded();
     }
 
-    private void ensureFourChannelMicInput() {
-        if (mAudioManager == null) {
-            return;
-        }
-        try {
-            mAudioManager.setParameters("four_channel_input=on");
-        } catch (Throwable ignored) {
-        }
-    }
-
     private void runApplyDolbyAndRetry() {
-        ensureFourChannelMicInput();
         DolbyController.applyAll(this);
         if (DolbyController.isLastEffectApplied()) {
             mBootRetryIndex = 0;

@@ -137,30 +137,6 @@ patch_ext4_sdat_partition() {
         set_xattr "${MNT_PART}/etc/sysconfig/hiddenapi-package-whitelist-schumann-dolby.xml" "u:object_r:system_file:s0"
     fi
 
-    if [[ "${part}" == "product" ]]; then
-        FREE_PROD_KB="$(df -Pk "${MNT_PART}" | awk 'NR==2 {print $4}')"
-        if [[ "${FREE_PROD_KB:-0}" -lt 2048 ]]; then
-            umount "${MNT_PART}"
-            truncate -s +4M "${WORK}/${part}_fixed.img"
-            e2fsck -yf "${WORK}/${part}_fixed.img" || true
-            resize2fs "${WORK}/${part}_fixed.img"
-            mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
-        fi
-
-        echo "==> Installing Schumann Tablet UI static RRO overlay (SchumannTabletStringsOverlay.apk)"
-        mkdir -p "${MNT_PART}/overlay"
-        if [[ -f "${REPO_ROOT}/out/SchumannTabletStringsOverlay.apk" ]]; then
-            cp -f "${REPO_ROOT}/out/SchumannTabletStringsOverlay.apk" "${MNT_PART}/overlay/SchumannTabletStringsOverlay.apk"
-        else
-            bash "${SCRIPT_DIR}/build_tablet_rro_apk.sh" "${MNT_PART}/overlay/SchumannTabletStringsOverlay.apk"
-        fi
-        chown 0:0 "${MNT_PART}/overlay" "${MNT_PART}/overlay/SchumannTabletStringsOverlay.apk"
-        chmod 0755 "${MNT_PART}/overlay"
-        chmod 0644 "${MNT_PART}/overlay/SchumannTabletStringsOverlay.apk"
-        set_xattr "${MNT_PART}/overlay" "u:object_r:system_file:s0"
-        set_xattr "${MNT_PART}/overlay/SchumannTabletStringsOverlay.apk" "u:object_r:system_file:s0"
-    fi
-
     if [[ "${part}" == "system_ext" && "${KERNEL_SELINUX_MODE}" == "enforcing" ]]; then
 
         echo "==> Installing freestanding /system_ext/bin/gpu_bpf_compat (bpfloader domain)"
