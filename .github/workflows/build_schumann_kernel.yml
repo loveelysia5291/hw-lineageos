@@ -1,17 +1,16 @@
-name: Build Schumann (SCM-W09) Patched Firmware (Boot Only or Full ROM)
+name: Build Schumann (SCM-W09) Patched Firmware (Kernel or Full ROM)
 
 on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "編譯選項：full_rom_permissive = 完整寬容模式 ROM 全包（推薦預設） | boot_only = 單獨編譯寬容 boot (~6分鐘) | full_rom_enforcing = 完整強制模式 ROM 全包（實驗性）"
+        description: "編譯選項：kernel = 單獨編譯核心 (~10分鐘，預設) | full_rom = 完整 ROM 全包（有改動 vendor／system_ext 時選此項）"
         required: true
         type: choice
-        default: "full_rom_permissive"
+        default: "kernel"
         options:
-          - "full_rom_permissive"
-          - "boot_only"
-          - "full_rom_enforcing"
+          - "kernel"
+          - "full_rom"
       rom_or_kernel_url:
         description: "選填：原版 ROM .zip 或 boot.img 下載網址（留空則自動使用 Repo Secret 或現有 Release 模板）"
         required: false
@@ -34,9 +33,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Free runner disk space for ROM repack + kernel build
-        if: ${{ startsWith(github.event.inputs.build_mode, 'full_rom') }}
+        if: ${{ github.event.inputs.build_mode == 'full_rom' }}
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/lib/android/sdk/ndk \
+            /usr/local/lib/android/sdk/system-images \
+            /usr/local/lib/android/sdk/emulator \
+            /usr/local/lib/android/sdk/cmake || true
           df -h
 
       - name: Install build, SELinux CIL compiler (secilc), & Android image repack dependencies
@@ -53,18 +56,18 @@ jobs:
         id: source
         env:
           INPUT_URL: ${{ github.event.inputs.rom_or_kernel_url || secrets.SCHUMANN_ROM_OR_KERNEL_URL }}
-          BUILD_MODE: ${{ github.event.inputs.build_mode || 'boot_only' }}
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'kernel' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "${RUNNER_TEMP}/input"
           DEST="${RUNNER_TEMP}/input/source.bin"
 
-          # In boot_only mode, if no explicit URL override was given and a previous Release already has
+          # In kernel mode, if no explicit URL override was given and a previous Release already has
           # kernel_schumann_enforcing.img (25 MB), prefer that fast 25 MB download over a 1.6 GB full ROM download!
-          if [[ -z "${{ github.event.inputs.rom_or_kernel_url }}" && "${BUILD_MODE}" == "boot_only" ]]; then
+          if [[ -z "${{ github.event.inputs.rom_or_kernel_url }}" && "${BUILD_MODE}" == "kernel" ]]; then
             PREV_TAG="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 10 --json tagName --jq '[.[].tagName | select(startswith("schumann-fixed-run"))][0] // empty' 2>/dev/null || true)"
             if [[ -n "${PREV_TAG}" ]]; then
-              echo "Fast boot_only mode — fetching 25 MB kernel ramdisk/header template from Release '${PREV_TAG}'..."
+              echo "Fast kernel mode — fetching 25 MB kernel ramdisk/header template from Release '${PREV_TAG}'..."
               for pat in "kernel_schumann_enforcing.img" "boot_schumann_enforcing.img" "kernel_schumann_permissive.img" "boot_schumann_permissive.img"; do
                 if gh release download "${PREV_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "${pat}" --dir "${RUNNER_TEMP}/input" 2>/dev/null && [[ -f "${RUNNER_TEMP}/input/${pat}" ]]; then
                   echo "source_path=${RUNNER_TEMP}/input/${pat}" >> "${GITHUB_OUTPUT}"
@@ -121,34 +124,25 @@ jobs:
 
       - name: Compile patched Huawei-Dev/android_kernel_huawei_kirin980 (android@17) Image.gz
         env:
-          BUILD_MODE: ${{ github.event.inputs.build_mode || 'full_rom_permissive' }}
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'kernel' }}
         run: |
           chmod +x 06_build_automation/build_kernel_uniloader.sh
-          if [[ "${BUILD_MODE}" == "full_rom_enforcing" ]]; then
-            export KERNEL_SELINUX_MODE="enforcing"
-          else
-            export KERNEL_SELINUX_MODE="permissive"
-          fi
+          export KERNEL_SELINUX_MODE="enforcing"
           ./06_build_automation/build_kernel_uniloader.sh "${{ steps.source.outputs.source_path }}"
-          chmod +x 06_build_automation/build_fingerprint_shim.sh
+          chmod +x 06_build_automation/build_fingerprint_shim.sh 06_build_automation/build_huawei_dolby_apk.sh
           ./06_build_automation/build_fingerprint_shim.sh out/fingerprint.schumann.so
+          ./06_build_automation/build_huawei_dolby_apk.sh out/HuaweiDolbyAtmos.apk
 
       - name: Repack & OTA-sign full flashable ROM .zip
-        if: ${{ startsWith(github.event.inputs.build_mode, 'full_rom') }}
+        if: ${{ github.event.inputs.build_mode == 'full_rom' }}
         env:
           BUILD_MODE: ${{ github.event.inputs.build_mode }}
         run: |
           SRC="${{ steps.source.outputs.source_path }}"
           if unzip -tq "${SRC}" >/dev/null 2>&1; then
-            if [[ "${BUILD_MODE}" == "full_rom_enforcing" ]]; then
-              SELINUX_MODE="enforcing"
-              TARGET_KERNEL="out/kernel_schumann_enforcing.img"
-              TARGET_ZIP="out/lineage-24.0-schumann-ENFORCING-FIXED.zip"
-            else
-              SELINUX_MODE="permissive"
-              TARGET_KERNEL="out/kernel_schumann_permissive.img"
-              TARGET_ZIP="out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip"
-            fi
+            SELINUX_MODE="enforcing"
+            TARGET_KERNEL="out/kernel_schumann_enforcing.img"
+            TARGET_ZIP="out/lineage-24.0-schumann-ENFORCING-FIXED.zip"
             echo "Full ROM .zip detected (SELinux=${SELINUX_MODE}) — patching vendor, injecting dual-cert recovery otacerts, and signing ${TARGET_ZIP}..."
             chmod +x 06_build_automation/patch_vendor_image.sh 06_build_automation/repack_full_rom_zip.sh
             sudo KERNEL_SELINUX_MODE="${SELINUX_MODE}" ./06_build_automation/repack_full_rom_zip.sh \
@@ -157,7 +151,7 @@ jobs:
               "${TARGET_ZIP}"
             sudo chown -R "$(id -u):$(id -g)" out/
           else
-            echo "::error::${BUILD_MODE} requires a full ROM .zip input, but input was a standalone boot/kernel.img. Provide the full ROM .zip URL or select boot_only mode."
+            echo "::error::${BUILD_MODE} requires a full ROM .zip input, but input was a standalone boot/kernel.img. Provide the full ROM .zip URL or select kernel mode."
             exit 1
           fi
           ls -lh out/
@@ -175,25 +169,20 @@ jobs:
         if: ${{ github.event.inputs.publish_release == 'true' || github.event.inputs.publish_release == true }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BUILD_MODE: ${{ github.event.inputs.build_mode || 'boot_only' }}
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'kernel' }}
         run: |
           TAG="schumann-fixed-run${GITHUB_RUN_NUMBER}"
           ASSETS=()
           for f in \
             out/kernel_schumann_enforcing.img \
-            out/kernel_schumann_permissive.img \
             out/fingerprint.schumann.so \
-            out/lineage-24.0-schumann-ENFORCING-FIXED.zip \
-            out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip; do
+            out/HuaweiDolbyAtmos.apk \
+            out/lineage-24.0-schumann-ENFORCING-FIXED.zip; do
             [[ -f "${f}" ]] && ASSETS+=("${f}")
           done
-          if [[ "${BUILD_MODE}" == "full_rom_enforcing" ]]; then
-            MODE_LABEL="Enforcing"
-          else
-            MODE_LABEL="Permissive"
-          fi
+          MODE_LABEL="Enforcing"
           gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --cleanup-tag --yes 2>/dev/null || true
           gh release create "${TAG}" "${ASSETS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "LineageOS 24 Schumann (SCM-W09) Signed ${MODE_LABEL} Firmware (#${GITHUB_RUN_NUMBER} - ${BUILD_MODE})" \
-            --notes "Mode: ${BUILD_MODE} (${MODE_LABEL}) | Whole-file PKCS#7 OTA-signed LineageOS 24 ROM + kernel_schumann_${MODE_LABEL,,}.img built from Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT, Hi1103 WoWLAN screen-off keep-alive + ARP offload, stock chargereboot offline charging animation with minui backlight, BOE DVT2 / INX DTO sync, factory 3D GMP color calibration, 3-500 nits 0-10% smooth exponential brightness curve (0.00000000-1.00000000 DisplayDeviceConfig compliant), authentic EMUI 10 C636 HWSCM stock fingerprint + API 28 shipping level (native Google Play certification), kernel f_mtp first-read race fix + Google standard 18d1:4ee7 USB ConfigFS (Charge Only default, reliable MTP/PTP), CAP_CHECKPOINT_RESTORE, open-source fingerprint.schumann.so HAL filter (eliminates spurious ACQUIRED_TOO_FAST lockscreen prompt), and screen-off wakeup-capable fingerprint IRQ guard with post-capture TA convergence backoff."
+            --notes "Mode: ${BUILD_MODE} (${MODE_LABEL}) | Whole-file PKCS#7 OTA-signed LineageOS 24 ROM + kernel_schumann_${MODE_LABEL,,}.img built from Huawei-Dev/android_kernel_huawei_kirin980 (android@17) native SCM-W09 Image.gz + built-in SCM_W09_VA FDT, authentic Huawei /odm + Hi6405 DSP Dolby Atmos engine with 1:1 EMUI-style Traditional Chinese Settings UI & Quick Settings Tile (HuaweiDolbyAtmos.apk: Smart/Movie/Music, Intelligent EQ, 10-band Custom GEQ, Speaker/Headphone independent profiles), 4-speaker Harman Kardon stereo auto-rotation (Hi6405 DSP 0xdd99 + ro.audio.monitorRotation=true), Display Color Mode (Standard sRGB 3D GMP vs Vivid Wide Gamut) & 12-bit XCC Color Temperature Settings UI, display-aware low-power 24/7 screen-off fingerprint unlock (fb_blank POLLPRI + zero freeze thrashing), Wi-Fi-only SCM-W09 GNSS/BFGX standby silence, Kirin 980 EAS/schedutil/core_ctl + task_profiles.json (SurfaceFlinger/HWC 0-7 cpuset) & powerhint.json optimization, official 9V/2A 18W FCP/USB-PD charging curve with multi-stage thermal protection & LineageOS ChargingControl, HI6421V700 SPMI PMIC hardware LED blink & breath, SELinux Enforcing PMIC vibrator support, Hi1103 WoWLAN screen-off keep-alive, stock chargereboot animation, 3-500 nits exponential brightness curve, authentic EMUI 10 C636 HWSCM stock fingerprint (native Google Play certification), and reliable USB ConfigFS MTP/PTP."

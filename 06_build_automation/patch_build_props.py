@@ -15,6 +15,7 @@ STOCK_SHIPPING_API = "28"
 
 FP_LINE_RE = re.compile(r"^(ro\.(?:[a-z0-9_]+\.)?build\.fingerprint)=.*$", re.MULTILINE)
 API_LINE_RE = re.compile(r"^(ro\.product\.first_api_level)=.*$", re.MULTILINE)
+CHAR_LINE_RE = re.compile(r"^(ro\.build\.characteristics)=.*$", re.MULTILINE)
 
 
 def normalize_build_prop_text(text: str) -> str:
@@ -25,6 +26,7 @@ def normalize_build_prop_text(text: str) -> str:
     )
     out = FP_LINE_RE.sub(rf"\1={STOCK_FINGERPRINT}", out)
     out = API_LINE_RE.sub(rf"\1={STOCK_SHIPPING_API}", out)
+    out = CHAR_LINE_RE.sub(r"\1=tablet", out)
     return out
 
 

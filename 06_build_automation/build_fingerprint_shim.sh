@@ -22,12 +22,22 @@ TMP_DIR="$(mktemp -d /tmp/fp_shim_build.XXXXXX)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 cat > "${TMP_DIR}/libc_stub.c" <<'EOF'
+int open(const char *pathname, int flags, ...) { (void)pathname; (void)flags; return -1; }
+long read(int fd, void *buf, unsigned long count) { (void)fd; (void)buf; (void)count; return 0; }
+long lseek(int fd, long offset, int whence) { (void)fd; (void)offset; (void)whence; return 0; }
+int close(int fd) { (void)fd; return 0; }
+int poll(void *fds, unsigned long nfds, int timeout_ms) { (void)fds; (void)nfds; (void)timeout_ms; return 0; }
 int usleep(unsigned int usec) { (void)usec; return 0; }
 EOF
 
 cat > "${TMP_DIR}/libc.map" <<'EOF'
 LIBC {
     global:
+        open;
+        read;
+        lseek;
+        close;
+        poll;
         usleep;
     local: *;
 };

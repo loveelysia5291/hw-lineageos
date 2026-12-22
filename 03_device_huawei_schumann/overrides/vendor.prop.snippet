@@ -4,3 +4,12 @@ ro.surface_flinger.running_without_sync_framework=false
 
 # Authentic factory launch API level for Huawei MediaPad M6 10.8 (EMUI 9.1 / Android 9 Pie)
 ro.product.first_api_level=28
+
+# PSI-based userspace lmkd tuning for 4 GiB RAM + 4 GiB LZ4 ZRAM Kirin 980
+ro.lmk.use_minfree_levels=false
+ro.lmk.thrashing_limit=50
+ro.lmk.thrashing_limit_critical=85
+ro.lmk.swap_free_low_percentage=10
+ro.lmk.psi_partial_stall_ms=70
+ro.lmk.psi_complete_stall_ms=500
+ro.lmk.kill_heaviest_task=true

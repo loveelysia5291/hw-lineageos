@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dolby_title">杜比全景聲</string>
+    <string name="color_mode_title">色彩調節與色溫</string>
+    <string name="screenshot_title">快速截圖</string>
+    <string name="screenshot_accessibility_desc">此功能讓截圖更為方便，使用原生接口，無任何風險</string>
+</resources>

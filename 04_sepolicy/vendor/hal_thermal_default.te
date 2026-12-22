@@ -1,0 +1,7 @@
+# Stock EMUI 10 thermal.kirin980.so enumerates /sys/class/thermal (sysfs),
+# reads /sys/devices/virtual/thermal (sysfs_thermal), /proc/stat (proc_stat),
+# and /sys/devices/system/cpu/cpu*/online (sysfs_devices_system_cpu).
+r_dir_file(hal_thermal_default, sysfs)
+r_dir_file(hal_thermal_default, sysfs_thermal)
+r_dir_file(hal_thermal_default, sysfs_devices_system_cpu)
+allow hal_thermal_default proc_stat:file r_file_perms;

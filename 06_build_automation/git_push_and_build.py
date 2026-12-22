@@ -241,23 +241,20 @@ def main() -> int:
 
     print("\n[OK] 程式碼與核心修補已成功推送到 GitHub！\n")
     print("[步驟 2/2] 請選擇雲端編譯模式 (Build Mode):")
-    print("  [1] boot_only           — 單獨編譯寬容模式 kernel_schumann_permissive.img (約 6 分鐘)")
-    print("  [2] full_rom_permissive — 編譯寬容模式 kernel + 完整 OTA 簽名 ROM 全包 (.zip，推薦預設)")
-    print("  [3] full_rom_enforcing  — 編譯強制模式 kernel + 完整 OTA 簽名 ROM 全包 (.zip，實驗性)")
-    print("  [4] 僅推送程式碼，稍後自行到 GitHub 網頁點選 Run workflow")
+    print("  [1] kernel   — 單獨編譯強制模式 kernel_schumann_enforcing.img (約 10 分鐘)")
+    print("  [2] full_rom — 編譯強制模式 kernel + 完整 OTA 簽名 ROM 全包 (.zip，推薦預設)")
+    print("  [3] 僅推送程式碼，稍後自行到 GitHub 網頁點選 Run workflow")
 
-    choice = input("\n請輸入選項 [1/2/3/4，直接按 Enter 預設為 2 (完整寬容模式全包)]: ").strip()
-    if choice == "4":
+    choice = input("\n請輸入選項 [1/2/3，直接按 Enter 預設為 2 (完整 ROM 全包)]: ").strip()
+    if choice == "3":
         url = f"https://github.com/{owner_repo}/actions/workflows/build_schumann_kernel.yml"
         print(f"\n完成！您可隨時前往以下網址啟動編譯：\n  {url}")
         return 0
 
-    if choice in ("1", "boot_only", "boot"):
-        build_mode = "boot_only"
-    elif choice in ("3", "full_rom_enforcing", "enforcing"):
-        build_mode = "full_rom_enforcing"
+    if choice in ("1", "kernel", "boot", "boot_only"):
+        build_mode = "kernel"
     else:
-        build_mode = "full_rom_permissive"
+        build_mode = "full_rom"
 
     rom_input = ""
     if build_mode.startswith("full_rom"):

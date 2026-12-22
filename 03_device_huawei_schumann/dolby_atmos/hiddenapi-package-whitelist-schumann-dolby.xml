@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config>
+    <hidden-api-whitelisted-app package="org.lineageos.schumann.dolby" />
+    <allow-in-power-save package="org.lineageos.schumann.dolby" />
+    <allow-in-power-save-except-idle package="org.lineageos.schumann.dolby" />
+</config>

@@ -1,0 +1,10 @@
+# Allow third-party hardware/thermal monitoring apps (e.g., DevCheck) to read
+# sysfs thermal zones and battery/power sensors without violating neverallow
+# (neverallow only forbids untrusted_app_all reading raw `sysfs:file`).
+allow untrusted_app_all sysfs:dir r_dir_perms;
+allow untrusted_app_all sysfs:lnk_file r_file_perms;
+r_dir_file(untrusted_app_all, sysfs_thermal)
+allow untrusted_app_all sysfs_thermal:lnk_file r_file_perms;
+r_dir_file(untrusted_app_all, sysfs_power)
+allow untrusted_app_all sysfs_power:lnk_file r_file_perms;
+r_dir_file(untrusted_app_all, sysfs_hisi_battery)
