@@ -64,9 +64,9 @@ public final class DolbyTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
-        if (!DolbyController.isHeadphoneConnected(this)) {
+        if (!DolbyController.isHeadphoneConnected(this) && !DolbyController.isAdvancedMode(this)) {
             Toast.makeText(this, "擴音器模式時無法關閉", Toast.LENGTH_SHORT).show();
-            DolbyController.setEnabled(this, true);
+            DolbyController.applyAll(this);
             refreshTile();
             return;
         }
@@ -85,7 +85,14 @@ public final class DolbyTileService extends TileService {
         tile.setLabel("杜比全景聲");
         tile.setState(enabled ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         if (Build.VERSION.SDK_INT >= 29) {
-            tile.setSubtitle(enabled ? DolbyController.profileNameZh(profile) : "已關閉");
+            String name = DolbyController.profileNameZh(profile);
+            if (!enabled) {
+                tile.setSubtitle("已關閉");
+            } else if (DolbyController.isAdvancedMode(this)) {
+                tile.setSubtitle(name + " · 進階");
+            } else {
+                tile.setSubtitle(name);
+            }
         }
         tile.updateTile();
     }

@@ -54,6 +54,7 @@ public final class DolbyAtmosActivity extends Activity {
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private AudioManager mAudioManager;
 
+    private TextView mHeaderTitle;
     private View mOverflowBtn;
     private LinearLayout mMasterRow;
     private TextView mMasterTitle;
@@ -107,6 +108,11 @@ public final class DolbyAtmosActivity extends Activity {
 
         @Override
         public void onReceive(Context context, Intent intent) {
+            String action = intent != null ? intent.getAction() : null;
+            if (DolbySyncService.ACTION_STREAM_DEVICES_CHANGED.equals(action)
+                    || AudioManager.ACTION_HEADSET_PLUG.equals(action)) {
+                DolbyController.applyAll(mOwner);
+            }
             mOwner.refreshUi();
         }
     }
@@ -238,6 +244,7 @@ public final class DolbyAtmosActivity extends Activity {
         headerTitle.setTextColor(textPrimary);
         headerTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         headerTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        mHeaderTitle = headerTitle;
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
         titleLp.setMarginStart(dp(10));
@@ -299,7 +306,8 @@ public final class DolbyAtmosActivity extends Activity {
         mMasterRow.addView(mMasterSwitch, new LinearLayout.LayoutParams(dp(42), dp(22)));
 
         mMasterRow.setOnClickListener(v -> {
-            if (mRefreshing || !DolbyController.isHeadphoneConnected(this)) {
+            if (mRefreshing || (!DolbyController.isHeadphoneConnected(this)
+                    && !DolbyController.isAdvancedMode(this))) {
                 return;
             }
             boolean next = !DolbyController.isEnabled(this);
@@ -709,9 +717,18 @@ public final class DolbyAtmosActivity extends Activity {
 
     private void showOverflowMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        boolean advanced = DolbyController.isAdvancedMode(this);
         boolean canReset = isResetAllMenuEnabled();
-        menu.getMenu().add(0, 1, 0, "還原預設設定").setEnabled(canReset);
+        menu.getMenu().add(0, 2, 0, "進階模式").setCheckable(true).setChecked(advanced);
+        menu.getMenu().add(0, 1, 1, "還原預設設定").setEnabled(canReset);
         menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 2) {
+                DolbyController.setAdvancedMode(
+                        DolbyAtmosActivity.this,
+                        !DolbyController.isAdvancedMode(DolbyAtmosActivity.this));
+                refreshUi();
+                return true;
+            }
             if (item.getItemId() == 1 && isResetAllMenuEnabled()) {
                 DolbyController.resetAllToDefaults(DolbyAtmosActivity.this);
                 refreshUi();
@@ -724,19 +741,23 @@ public final class DolbyAtmosActivity extends Activity {
 
     private boolean isResetAllMenuEnabled() {
         boolean headphone = DolbyController.isHeadphoneConnected(this);
+        boolean advanced = DolbyController.isAdvancedMode(this);
         boolean enabled = DolbyController.isEnabled(this);
         int profile = DolbyController.getProfile(this);
         int ieq = DolbyController.getIeqPreset(this);
         if (profile != DolbyController.PROFILE_SMART) {
             return true;
         }
-        if (headphone && !enabled) {
+        if ((headphone || advanced) && !enabled) {
             return true;
         }
         if (ieq != DolbyController.IEQ_OFF) {
             return true;
         }
-        return headphone && DolbyController.isEqChanged(this);
+        if (advanced && DolbyController.isAnyAdvancedProfileDirty(this)) {
+            return true;
+        }
+        return (headphone || advanced) && DolbyController.isEqChanged(this);
     }
 
     private LinearLayout buildModeRow(String title, String summary,
@@ -798,8 +819,10 @@ public final class DolbyAtmosActivity extends Activity {
         super.onResume();
         if (!mReceiverRegistered) {
             IntentFilter f = new IntentFilter(DolbyController.ACTION_STATE_CHANGED);
+            f.addAction(DolbySyncService.ACTION_STREAM_DEVICES_CHANGED);
+            f.addAction(AudioManager.ACTION_HEADSET_PLUG);
             if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(mStateReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+                registerReceiver(mStateReceiver, f, Context.RECEIVER_EXPORTED);
             } else {
                 registerReceiver(mStateReceiver, f);
             }
@@ -855,6 +878,8 @@ public final class DolbyAtmosActivity extends Activity {
         mRefreshing = true;
         try {
             boolean headphone = DolbyController.isHeadphoneConnected(this);
+            boolean advanced = DolbyController.isAdvancedMode(this);
+            boolean speakerLocked = !headphone && !advanced;
             boolean enabled = DolbyController.isEnabled(this);
             int profile = DolbyController.getProfile(this);
             int ieq = DolbyController.getIeqPreset(this);
@@ -863,24 +888,35 @@ public final class DolbyAtmosActivity extends Activity {
             int textSecondary = mDark ? Color.parseColor("#999999") : Color.parseColor("#666666");
             int textMuted = mDark ? Color.parseColor("#6E6E73") : Color.parseColor("#999999");
 
-            if (!headphone) {
+            if (mHeaderTitle != null) {
+                mHeaderTitle.setText(advanced ? "杜比全景聲 (進階模式)" : "杜比全景聲");
+            }
+
+            if (speakerLocked) {
                 mMasterTitle.setTextColor(textMuted);
+                mMasterSubtitle.setText("擴音器模式時無法關閉");
                 mMasterSubtitle.setTextColor(textMuted);
                 mMasterSubtitle.setVisibility(View.VISIBLE);
                 mMasterRow.setClickable(false);
                 mMasterSwitch.setState(true, true);
             } else {
                 mMasterTitle.setTextColor(textPrimary);
-                mMasterSubtitle.setVisibility(View.GONE);
+                if (!headphone && advanced) {
+                    mMasterSubtitle.setText("進階模式：擴音器可關閉杜比與全模式調音");
+                    mMasterSubtitle.setTextColor(textSecondary);
+                    mMasterSubtitle.setVisibility(View.VISIBLE);
+                } else {
+                    mMasterSubtitle.setVisibility(View.GONE);
+                }
                 mMasterRow.setClickable(true);
                 mMasterSwitch.setState(enabled, false);
             }
 
             if (mOverflowBtn != null) {
-                mOverflowBtn.setAlpha(isResetAllMenuEnabled() ? 1.0f : 0.4f);
+                mOverflowBtn.setAlpha(1.0f);
             }
 
-            /* In authentic EMUI 10, mode cards hide when headphone master switch is OFF */
+            /* In authentic EMUI 10, mode cards hide when master switch is OFF */
             int modeVis = enabled ? View.VISIBLE : View.GONE;
             mModeStrip.setVisibility(modeVis);
             mModeContainer.setVisibility(modeVis);
@@ -900,8 +936,8 @@ public final class DolbyAtmosActivity extends Activity {
             mRowMovie.setClickable(enabled);
             mRowMusic.setClickable(enabled);
 
-            /* Intelligent Equalizer: shown in Music mode on both Speaker and Headphone */
-            boolean showIeq = enabled && (profile == DolbyController.PROFILE_MUSIC);
+            /* Intelligent Equalizer: Music in stock mode; all modes when Advanced Mode is enabled */
+            boolean showIeq = enabled && (advanced || profile == DolbyController.PROFILE_MUSIC);
             mIeqStrip.setVisibility(showIeq ? View.VISIBLE : View.GONE);
             mIeqSection.setVisibility(showIeq ? View.VISIBLE : View.GONE);
             if (showIeq) {
@@ -921,8 +957,8 @@ public final class DolbyAtmosActivity extends Activity {
                 }
             }
 
-            /* 10-Band GEQ: shown when Wired/BT/USB Headphone + Music + IEQ == Off */
-            boolean showGeq = showIeq && headphone && (ieq == DolbyController.IEQ_OFF);
+            /* 10-Band GEQ: Headphone + Music + IEQ Off in stock mode; any mode + route + IEQ Off in Advanced Mode */
+            boolean showGeq = showIeq && (advanced || headphone) && (ieq == DolbyController.IEQ_OFF);
             mGeqStrip.setVisibility(showGeq ? View.VISIBLE : View.GONE);
             mGeqSection.setVisibility(showGeq ? View.VISIBLE : View.GONE);
             if (showGeq) {

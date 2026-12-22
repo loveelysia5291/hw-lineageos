@@ -20,6 +20,8 @@ import android.os.Looper;
 import android.view.Display;
 
 public final class DolbySyncService extends Service {
+    static final String ACTION_STREAM_DEVICES_CHANGED =
+            "android.media.STREAM_DEVICES_CHANGED_ACTION";
     private static final String ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION";
     private static final String EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE";
     private static final long DOLBY_SYNC_DEBOUNCE_MS = 60L;
@@ -125,11 +127,19 @@ public final class DolbySyncService extends Service {
             if (intent == null) {
                 return;
             }
-            if (ACTION_VOLUME_CHANGED.equals(intent.getAction())) {
+            String action = intent.getAction();
+            if (ACTION_VOLUME_CHANGED.equals(action)) {
                 int stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1);
                 if (stream == AudioManager.STREAM_MUSIC || stream == -1) {
                     mOwner.syncVolumeTierIfNeeded();
                 }
+            } else if (ACTION_STREAM_DEVICES_CHANGED.equals(action)) {
+                int stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1);
+                if (stream == AudioManager.STREAM_MUSIC || stream == -1) {
+                    mOwner.scheduleDolbySync();
+                }
+            } else if (AudioManager.ACTION_HEADSET_PLUG.equals(action)) {
+                mOwner.scheduleDolbySync();
             }
         }
     }
@@ -160,6 +170,8 @@ public final class DolbySyncService extends Service {
         }
         if (!mReceiversRegistered) {
             IntentFilter filter = new IntentFilter(ACTION_VOLUME_CHANGED);
+            filter.addAction(ACTION_STREAM_DEVICES_CHANGED);
+            filter.addAction(AudioManager.ACTION_HEADSET_PLUG);
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(mVolumeReceiver, filter, Context.RECEIVER_EXPORTED);
             } else {
