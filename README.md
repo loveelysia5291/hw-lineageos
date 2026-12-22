@@ -1,6 +1,6 @@
 # Huawei MediaPad M6 10.8 LineageOS 24 (Android 17) Fix
 
-針對 XDA [ROM][A17][UNOFFICIAL] LineageOS 24 Huawei MediaPad M6 (SCM-W09)` (24.0-20261206-RELEASE-schumann)
+針對 XDA [ROM][A17][UNOFFICIAL] LineageOS 24 Huawei MediaPad M6 (SCM-W09) (24.0-20261206-RELEASE-schumann)
 
 
 ---
