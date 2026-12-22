@@ -157,6 +157,7 @@ public final class DolbySyncService extends Service {
         mDisplayManager = getSystemService(DisplayManager.class);
 
         DisplayColorController.applyAll(this);
+        ScreenshotAccessibilityService.ensureEnabled(this);
         mLastRotation = DolbyController.getDisplayRotationDegrees(this);
         mLastVolumeTier = DolbyController.getVolumeTier(mAudioManager);
         scheduleDolbySync();
@@ -183,6 +184,7 @@ public final class DolbySyncService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        ScreenshotAccessibilityService.ensureEnabled(this);
         scheduleDolbySync();
         return START_STICKY;
     }

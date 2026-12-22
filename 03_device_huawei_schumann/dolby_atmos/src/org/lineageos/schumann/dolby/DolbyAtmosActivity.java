@@ -754,9 +754,6 @@ public final class DolbyAtmosActivity extends Activity {
         if (ieq != DolbyController.IEQ_OFF) {
             return true;
         }
-        if (advanced && DolbyController.isAnyAdvancedProfileDirty(this)) {
-            return true;
-        }
         return (headphone || advanced) && DolbyController.isEqChanged(this);
     }
 
@@ -901,13 +898,7 @@ public final class DolbyAtmosActivity extends Activity {
                 mMasterSwitch.setState(true, true);
             } else {
                 mMasterTitle.setTextColor(textPrimary);
-                if (!headphone && advanced) {
-                    mMasterSubtitle.setText("進階模式：擴音器可關閉杜比與全模式調音");
-                    mMasterSubtitle.setTextColor(textSecondary);
-                    mMasterSubtitle.setVisibility(View.VISIBLE);
-                } else {
-                    mMasterSubtitle.setVisibility(View.GONE);
-                }
+                mMasterSubtitle.setVisibility(View.GONE);
                 mMasterRow.setClickable(true);
                 mMasterSwitch.setState(enabled, false);
             }
@@ -936,8 +927,9 @@ public final class DolbyAtmosActivity extends Activity {
             mRowMovie.setClickable(enabled);
             mRowMusic.setClickable(enabled);
 
-            /* Intelligent Equalizer: Music in stock mode; all modes when Advanced Mode is enabled */
-            boolean showIeq = enabled && (advanced || profile == DolbyController.PROFILE_MUSIC);
+            /* Intelligent Equalizer: ONLY shown in Music mode (same as Headphone mode) */
+            boolean isMusic = (profile == DolbyController.PROFILE_MUSIC);
+            boolean showIeq = enabled && isMusic;
             mIeqStrip.setVisibility(showIeq ? View.VISIBLE : View.GONE);
             mIeqSection.setVisibility(showIeq ? View.VISIBLE : View.GONE);
             if (showIeq) {
@@ -957,8 +949,8 @@ public final class DolbyAtmosActivity extends Activity {
                 }
             }
 
-            /* 10-Band GEQ: Headphone + Music + IEQ Off in stock mode; any mode + route + IEQ Off in Advanced Mode */
-            boolean showGeq = showIeq && (advanced || headphone) && (ieq == DolbyController.IEQ_OFF);
+            /* 10-Band GEQ: identical to Headphone mode (only Music + IEQ Off, unlocked in Advanced Mode) */
+            boolean showGeq = showIeq && (ieq == DolbyController.IEQ_OFF) && (headphone || advanced);
             mGeqStrip.setVisibility(showGeq ? View.VISIBLE : View.GONE);
             mGeqSection.setVisibility(showGeq ? View.VISIBLE : View.GONE);
             if (showGeq) {
