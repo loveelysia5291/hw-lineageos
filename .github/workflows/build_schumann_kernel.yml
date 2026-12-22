@@ -1,18 +1,16 @@
-name: Build Schumann (SCM-W09) Patched Firmware (Boot Only or Full ROM)
+name: Build Schumann (SCM-W09) Patched Firmware (Kernel or Full ROM)
 
 on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "編譯選項：boot_only_enforcing = 單獨編譯強制 boot (~10分鐘，預設) | boot_only = 單獨編譯寬容 boot (~10分鐘) | full_rom_enforcing = 完整強制模式 ROM 全包（有改動 vendor 時選此項） | full_rom_permissive = 完整寬容模式 ROM 全包"
+        description: "編譯選項：kernel = 單獨編譯核心 (~10分鐘，預設) | full_rom = 完整 ROM 全包（有改動 vendor／system_ext 時選此項）"
         required: true
         type: choice
-        default: "boot_only_enforcing"
+        default: "kernel"
         options:
-          - "boot_only_enforcing"
-          - "boot_only"
-          - "full_rom_enforcing"
-          - "full_rom_permissive"
+          - "kernel"
+          - "full_rom"
       rom_or_kernel_url:
         description: "選填：原版 ROM .zip 或 boot.img 下載網址（留空則自動使用 Repo Secret 或現有 Release 模板）"
         required: false
@@ -35,7 +33,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Free runner disk space for ROM repack + kernel build
-        if: ${{ startsWith(github.event.inputs.build_mode, 'full_rom') }}
+        if: ${{ github.event.inputs.build_mode == 'full_rom' }}
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL \
             /usr/local/lib/android/sdk/ndk \
@@ -58,18 +56,18 @@ jobs:
         id: source
         env:
           INPUT_URL: ${{ github.event.inputs.rom_or_kernel_url || secrets.SCHUMANN_ROM_OR_KERNEL_URL }}
-          BUILD_MODE: ${{ github.event.inputs.build_mode || 'boot_only' }}
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'kernel' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "${RUNNER_TEMP}/input"
           DEST="${RUNNER_TEMP}/input/source.bin"
 
-          # In boot_only mode, if no explicit URL override was given and a previous Release already has
+          # In kernel mode, if no explicit URL override was given and a previous Release already has
           # kernel_schumann_enforcing.img (25 MB), prefer that fast 25 MB download over a 1.6 GB full ROM download!
-          if [[ -z "${{ github.event.inputs.rom_or_kernel_url }}" && "${BUILD_MODE}" == boot_only* ]]; then
+          if [[ -z "${{ github.event.inputs.rom_or_kernel_url }}" && "${BUILD_MODE}" == "kernel" ]]; then
             PREV_TAG="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 10 --json tagName --jq '[.[].tagName | select(startswith("schumann-fixed-run"))][0] // empty' 2>/dev/null || true)"
             if [[ -n "${PREV_TAG}" ]]; then
-              echo "Fast boot_only mode — fetching 25 MB kernel ramdisk/header template from Release '${PREV_TAG}'..."
+              echo "Fast kernel mode — fetching 25 MB kernel ramdisk/header template from Release '${PREV_TAG}'..."
               for pat in "kernel_schumann_enforcing.img" "boot_schumann_enforcing.img" "kernel_schumann_permissive.img" "boot_schumann_permissive.img"; do
                 if gh release download "${PREV_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "${pat}" --dir "${RUNNER_TEMP}/input" 2>/dev/null && [[ -f "${RUNNER_TEMP}/input/${pat}" ]]; then
                   echo "source_path=${RUNNER_TEMP}/input/${pat}" >> "${GITHUB_OUTPUT}"
@@ -126,35 +124,25 @@ jobs:
 
       - name: Compile patched Huawei-Dev/android_kernel_huawei_kirin980 (android@17) Image.gz
         env:
-          BUILD_MODE: ${{ github.event.inputs.build_mode || 'full_rom_permissive' }}
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'kernel' }}
         run: |
           chmod +x 06_build_automation/build_kernel_uniloader.sh
-          if [[ "${BUILD_MODE}" == "full_rom_enforcing" || "${BUILD_MODE}" == "boot_only_enforcing" ]]; then
-            export KERNEL_SELINUX_MODE="enforcing"
-          else
-            export KERNEL_SELINUX_MODE="permissive"
-          fi
+          export KERNEL_SELINUX_MODE="enforcing"
           ./06_build_automation/build_kernel_uniloader.sh "${{ steps.source.outputs.source_path }}"
           chmod +x 06_build_automation/build_fingerprint_shim.sh 06_build_automation/build_huawei_dolby_apk.sh
           ./06_build_automation/build_fingerprint_shim.sh out/fingerprint.schumann.so
           ./06_build_automation/build_huawei_dolby_apk.sh out/HuaweiDolbyAtmos.apk
 
       - name: Repack & OTA-sign full flashable ROM .zip
-        if: ${{ startsWith(github.event.inputs.build_mode, 'full_rom') }}
+        if: ${{ github.event.inputs.build_mode == 'full_rom' }}
         env:
           BUILD_MODE: ${{ github.event.inputs.build_mode }}
         run: |
           SRC="${{ steps.source.outputs.source_path }}"
           if unzip -tq "${SRC}" >/dev/null 2>&1; then
-            if [[ "${BUILD_MODE}" == "full_rom_enforcing" ]]; then
-              SELINUX_MODE="enforcing"
-              TARGET_KERNEL="out/kernel_schumann_enforcing.img"
-              TARGET_ZIP="out/lineage-24.0-schumann-ENFORCING-FIXED.zip"
-            else
-              SELINUX_MODE="permissive"
-              TARGET_KERNEL="out/kernel_schumann_permissive.img"
-              TARGET_ZIP="out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip"
-            fi
+            SELINUX_MODE="enforcing"
+            TARGET_KERNEL="out/kernel_schumann_enforcing.img"
+            TARGET_ZIP="out/lineage-24.0-schumann-ENFORCING-FIXED.zip"
             echo "Full ROM .zip detected (SELinux=${SELINUX_MODE}) — patching vendor, injecting dual-cert recovery otacerts, and signing ${TARGET_ZIP}..."
             chmod +x 06_build_automation/patch_vendor_image.sh 06_build_automation/repack_full_rom_zip.sh
             sudo KERNEL_SELINUX_MODE="${SELINUX_MODE}" ./06_build_automation/repack_full_rom_zip.sh \
@@ -163,7 +151,7 @@ jobs:
               "${TARGET_ZIP}"
             sudo chown -R "$(id -u):$(id -g)" out/
           else
-            echo "::error::${BUILD_MODE} requires a full ROM .zip input, but input was a standalone boot/kernel.img. Provide the full ROM .zip URL or select boot_only mode."
+            echo "::error::${BUILD_MODE} requires a full ROM .zip input, but input was a standalone boot/kernel.img. Provide the full ROM .zip URL or select kernel mode."
             exit 1
           fi
           ls -lh out/
@@ -181,24 +169,18 @@ jobs:
         if: ${{ github.event.inputs.publish_release == 'true' || github.event.inputs.publish_release == true }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BUILD_MODE: ${{ github.event.inputs.build_mode || 'boot_only' }}
+          BUILD_MODE: ${{ github.event.inputs.build_mode || 'kernel' }}
         run: |
           TAG="schumann-fixed-run${GITHUB_RUN_NUMBER}"
           ASSETS=()
           for f in \
             out/kernel_schumann_enforcing.img \
-            out/kernel_schumann_permissive.img \
             out/fingerprint.schumann.so \
             out/HuaweiDolbyAtmos.apk \
-            out/lineage-24.0-schumann-ENFORCING-FIXED.zip \
-            out/lineage-24.0-schumann-PERMISSIVE-FIXED.zip; do
+            out/lineage-24.0-schumann-ENFORCING-FIXED.zip; do
             [[ -f "${f}" ]] && ASSETS+=("${f}")
           done
-          if [[ "${BUILD_MODE}" == "full_rom_enforcing" || "${BUILD_MODE}" == "boot_only_enforcing" ]]; then
-            MODE_LABEL="Enforcing"
-          else
-            MODE_LABEL="Permissive"
-          fi
+          MODE_LABEL="Enforcing"
           gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --cleanup-tag --yes 2>/dev/null || true
           gh release create "${TAG}" "${ASSETS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
