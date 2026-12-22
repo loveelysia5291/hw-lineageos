@@ -293,6 +293,7 @@ core_only_keys = {
     "persist.sys.bt.esco_transport_unit_size",
     "sys.brightness.disable_gamma_conversion",
     "ro.audio.monitorRotation",
+    "ro.build.version.emui",
     "persist.vendor.recovery_update",
     "ro.fastbootd.available",
     "ro.hwui.render_ahead",
@@ -302,6 +303,7 @@ core_only_keys = {
 relocated = {
     "sys.brightness.disable_gamma_conversion": "true",
     "ro.audio.monitorRotation": "true",
+    "ro.build.version.emui": "EmotionUI_10.1.0",
     "dalvik.vm.heaptargetutilization": "0.75",
     "dalvik.vm.heapminfree": "2m",
     "dalvik.vm.heapmaxfree": "8m",
@@ -314,7 +316,11 @@ for raw_line in open(build_prop_path, "r", encoding="utf-8", errors="surrogatees
     if "=" in s and not s.lstrip().startswith("#"):
         k, v = s.split("=", 1)
         if k in core_only_keys:
-            if k not in ("sys.brightness.disable_gamma_conversion", "ro.audio.monitorRotation"):
+            if k not in (
+                "sys.brightness.disable_gamma_conversion",
+                "ro.audio.monitorRotation",
+                "ro.build.version.emui",
+            ):
                 relocated[k] = v
             continue
     kept.append(s)
@@ -420,6 +426,39 @@ if command -v setfattr >/dev/null 2>&1; then
     setfattr -h -n security.selinux -v "u:object_r:vendor_file:s0" "${MNT_DIR}/lib64/soundfx/libswdap.so"
 else
     python3 -c 'import os, sys; os.setxattr(sys.argv[1], b"security.selinux", b"u:object_r:vendor_file:s0\x00", follow_symlinks=False)' "${MNT_DIR}/lib64/soundfx/libswdap.so"
+fi
+
+mkdir -p "${MNT_DIR}/lib64/hw"
+cp -f "${REPO_ROOT}/03_device_huawei_schumann/audio_emui10/audio.primary.hisi.so" \
+    "${MNT_DIR}/lib64/hw/audio.primary.hisi.so"
+chown 0:0 "${MNT_DIR}/lib64/hw/audio.primary.hisi.so"
+chmod 0644 "${MNT_DIR}/lib64/hw/audio.primary.hisi.so"
+set_xattr "${MNT_DIR}/lib64/hw/audio.primary.hisi.so" "u:object_r:vendor_file:s0"
+
+cp -f "${REPO_ROOT}/03_device_huawei_schumann/audio_emui10/libaudio_custom.so" \
+    "${MNT_DIR}/lib64/libaudio_custom.so"
+chown 0:0 "${MNT_DIR}/lib64/libaudio_custom.so"
+chmod 0644 "${MNT_DIR}/lib64/libaudio_custom.so"
+set_xattr "${MNT_DIR}/lib64/libaudio_custom.so" "u:object_r:vendor_file:s0"
+
+if [[ -f "${MNT_DIR}/etc/audio_policy_configuration.xml" ]]; then
+    python3 - "${MNT_DIR}/etc/audio_policy_configuration.xml" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+pat = re.compile(
+    r'(<mixPort\s+name="primary out"[^>]*>\s*<profile\s+name=""\s+format=")[^"]+("[^>]*?channelMasks=")[^"]+(")',
+    re.S,
+)
+new_txt, count = pat.subn(r'\1AUDIO_FORMAT_PCM_FLOAT\2AUDIO_CHANNEL_OUT_QUAD\3', txt, count=1)
+if count == 0:
+    print("ERROR: primary out profile not matched in audio_policy_configuration.xml", file=sys.stderr)
+    sys.exit(1)
+open(p, "w", encoding="utf-8", newline="\n").write(new_txt)
+PY
+    chown 0:0 "${MNT_DIR}/etc/audio_policy_configuration.xml"
+    chmod 0644 "${MNT_DIR}/etc/audio_policy_configuration.xml"
+    set_xattr "${MNT_DIR}/etc/audio_policy_configuration.xml" "u:object_r:vendor_configs_file:s0"
 fi
 
 if [[ -f "${MNT_DIR}/etc/gnss/config/gnss_config_hisi.xml" ]]; then

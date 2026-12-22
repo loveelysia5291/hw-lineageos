@@ -112,6 +112,7 @@ patch_ext4_sdat_partition() {
         fi
 
         echo "==> Installing open-source Huawei EMUI-style Dolby Atmos & Display Color Mode system app"
+        rm -rf "${MNT_PART}/priv-app/AudioFX"
         mkdir -p "${MNT_PART}/priv-app/HuaweiDolbyAtmos" "${MNT_PART}/etc/permissions" "${MNT_PART}/etc/sysconfig"
         if [[ -f "${REPO_ROOT}/out/HuaweiDolbyAtmos.apk" ]]; then
             cp -f "${REPO_ROOT}/out/HuaweiDolbyAtmos.apk" "${MNT_PART}/priv-app/HuaweiDolbyAtmos/HuaweiDolbyAtmos.apk"
