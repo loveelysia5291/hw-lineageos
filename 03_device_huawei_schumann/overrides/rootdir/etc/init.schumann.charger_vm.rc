@@ -37,7 +37,6 @@ on early-boot
 
 on post-fs-data
     # Balanced VM watermarks & disable EMUI rcc background compression fighting Android lmkd/zram
-    write /sys/kernel/rcc/enable 0
     write /proc/sys/vm/page-cluster 0
     write /proc/sys/vm/swappiness 60
     write /proc/sys/vm/vfs_cache_pressure 60
@@ -64,7 +63,6 @@ on charger
 
 on property:sys.boot_completed=1
     # Re-apply balanced VM watermarks after AMS DisplayManager extra_free_kbytes override
-    write /sys/kernel/rcc/enable 0
     write /proc/sys/vm/page-cluster 0
     write /proc/sys/vm/swappiness 60
     write /proc/sys/vm/vfs_cache_pressure 60
