@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.hardware.display.DisplayManager;
 import android.media.AudioDeviceCallback;
@@ -17,6 +18,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.provider.Settings;
+import android.text.TextUtils;
 import android.view.Display;
 
 public final class DolbySyncService extends Service {
@@ -147,6 +150,8 @@ public final class DolbySyncService extends Service {
         mDisplayManager = getSystemService(DisplayManager.class);
 
         DisplayColorController.applyAll(this);
+        ScreenshotAccessibilityService.ensureEnabled(this);
+        ensureScreenshotQsTileOnce();
         mLastRotation = DolbyController.getDisplayRotationDegrees(this);
         mLastVolumeTier = DolbyController.getVolumeTier(mAudioManager);
         scheduleDolbySync();
@@ -171,8 +176,31 @@ public final class DolbySyncService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        ScreenshotAccessibilityService.ensureEnabled(this);
+        ensureScreenshotQsTileOnce();
         scheduleDolbySync();
         return START_STICKY;
+    }
+
+    private void ensureScreenshotQsTileOnce() {
+        try {
+            Context dps = createDeviceProtectedStorageContext();
+            SharedPreferences sp = (dps != null ? dps : this)
+                    .getSharedPreferences("schumann_qs_prefs", Context.MODE_PRIVATE);
+            if (sp.getBoolean("qs_screenshot_tile_added", false)) {
+                return;
+            }
+            String cur = Settings.Secure.getString(getContentResolver(), "sysui_qs_tiles");
+            if (TextUtils.isEmpty(cur)) {
+                return;
+            }
+            String spec = "custom(" + getPackageName() + "/.ScreenshotTileService)";
+            if (!cur.contains("ScreenshotTileService")) {
+                Settings.Secure.putString(getContentResolver(), "sysui_qs_tiles", cur + "," + spec);
+            }
+            sp.edit().putBoolean("qs_screenshot_tile_added", true).apply();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override

@@ -94,6 +94,34 @@
             </intent-filter>
         </service>
 
+        <!-- Quick Settings Tile: 螢幕截圖 -->
+        <service
+            android:name=".ScreenshotTileService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:icon="@drawable/ic_screenshot_tile"
+            android:label="@string/screenshot_tile_title"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Minimal AccessibilityService for shade collapse + system screenshot -->
+        <service
+            android:name=".ScreenshotAccessibilityService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="@string/screenshot_tile_title"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/screenshot_accessibility_service" />
+        </service>
+
         <!-- Background Audio Routing & 4-Speaker Stereo Orientation Sync Service -->
         <service
             android:name=".DolbySyncService"

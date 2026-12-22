@@ -4,4 +4,6 @@
     <string name="dolby_settings_summary">智慧、電影院、音樂音效模式</string>
     <string name="color_mode_title">色彩調節與色溫</string>
     <string name="color_mode_settings_summary">標準 sRGB / 鮮豔色彩模式與螢幕色溫</string>
+    <string name="screenshot_tile_title">螢幕截圖</string>
+    <string name="screenshot_accessibility_desc">僅供下拉控制中心「螢幕截圖」快捷圖塊觸發系統截圖，不會讀取或收集任何螢幕內容。</string>
 </resources>
