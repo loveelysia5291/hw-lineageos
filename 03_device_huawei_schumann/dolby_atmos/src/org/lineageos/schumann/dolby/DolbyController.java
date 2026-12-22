@@ -220,6 +220,10 @@ public final class DolbyController {
         return prefs(ctx).getBoolean(KEY_ADVANCED_MODE, false);
     }
 
+    public static boolean canCustomize(Context ctx) {
+        return isHeadphoneConnected(ctx) || isAdvancedMode(ctx);
+    }
+
     public static void setAdvancedMode(Context ctx, boolean advanced) {
         prefs(ctx).edit().putBoolean(KEY_ADVANCED_MODE, advanced).apply();
         applyAll(ctx);
@@ -241,20 +245,18 @@ public final class DolbyController {
 
     public static boolean isEnabled(Context ctx) {
         /* Authentic EMUI 10 behavior: speaker mode is always active unless Advanced Mode is enabled */
-        String rp = routePrefix(ctx);
-        if (!isHeadphoneConnected(ctx) && !isAdvancedMode(ctx)) {
+        if (!canCustomize(ctx)) {
             return true;
         }
-        return prefs(ctx).getBoolean(rp + "enabled", true);
+        return prefs(ctx).getBoolean(routePrefix(ctx) + "enabled", true);
     }
 
     public static void setEnabled(Context ctx, boolean enabled) {
-        String rp = routePrefix(ctx);
-        if (!isHeadphoneConnected(ctx) && !isAdvancedMode(ctx)) {
+        if (!canCustomize(ctx)) {
             applyAll(ctx);
             return;
         }
-        prefs(ctx).edit().putBoolean(rp + "enabled", enabled).apply();
+        prefs(ctx).edit().putBoolean(routePrefix(ctx) + "enabled", enabled).apply();
         applyAll(ctx);
     }
 
@@ -557,13 +559,13 @@ public final class DolbyController {
 
         int routePort = getActiveRoutePort(ctx);
         boolean headphone = (routePort != ROUTE_SPEAKER);
-        boolean advanced = isAdvancedMode(ctx);
-        boolean enabled = (!headphone && !advanced) || isEnabled(ctx);
+        boolean canTune = headphone || isAdvancedMode(ctx);
+        boolean enabled = !canTune || isEnabled(ctx);
         int profile = getProfile(ctx);
         int uiIeq = getIeqPreset(ctx);
         boolean isMusic = (profile == PROFILE_MUSIC);
         int ieqDapPreset = (enabled && isMusic) ? uiIeqToDapPreset(uiIeq) : 0;
-        boolean geqActive = enabled && isMusic && (uiIeq == IEQ_OFF) && (headphone || advanced);
+        boolean geqActive = enabled && isMusic && (uiIeq == IEQ_OFF) && canTune;
         int[] eq20 = geqActive ? interpolateGeq20(getEqBandsProgress(ctx)) : ZEROS_20;
 
         int rot = getDisplayRotationDegrees(ctx);

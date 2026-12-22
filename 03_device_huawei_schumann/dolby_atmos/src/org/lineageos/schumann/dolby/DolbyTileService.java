@@ -64,7 +64,7 @@ public final class DolbyTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
-        if (!DolbyController.isHeadphoneConnected(this) && !DolbyController.isAdvancedMode(this)) {
+        if (!DolbyController.canCustomize(this)) {
             Toast.makeText(this, "擴音器模式時無法關閉", Toast.LENGTH_SHORT).show();
             DolbyController.applyAll(this);
             refreshTile();

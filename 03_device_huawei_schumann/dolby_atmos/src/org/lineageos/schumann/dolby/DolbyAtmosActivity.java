@@ -306,8 +306,7 @@ public final class DolbyAtmosActivity extends Activity {
         mMasterRow.addView(mMasterSwitch, new LinearLayout.LayoutParams(dp(42), dp(22)));
 
         mMasterRow.setOnClickListener(v -> {
-            if (mRefreshing || (!DolbyController.isHeadphoneConnected(this)
-                    && !DolbyController.isAdvancedMode(this))) {
+            if (mRefreshing || !DolbyController.canCustomize(this)) {
                 return;
             }
             boolean next = !DolbyController.isEnabled(this);
@@ -740,21 +739,20 @@ public final class DolbyAtmosActivity extends Activity {
     }
 
     private boolean isResetAllMenuEnabled() {
-        boolean headphone = DolbyController.isHeadphoneConnected(this);
-        boolean advanced = DolbyController.isAdvancedMode(this);
+        boolean canTune = DolbyController.canCustomize(this);
         boolean enabled = DolbyController.isEnabled(this);
         int profile = DolbyController.getProfile(this);
         int ieq = DolbyController.getIeqPreset(this);
         if (profile != DolbyController.PROFILE_SMART) {
             return true;
         }
-        if ((headphone || advanced) && !enabled) {
+        if (canTune && !enabled) {
             return true;
         }
         if (ieq != DolbyController.IEQ_OFF) {
             return true;
         }
-        return (headphone || advanced) && DolbyController.isEqChanged(this);
+        return canTune && DolbyController.isEqChanged(this);
     }
 
     private LinearLayout buildModeRow(String title, String summary,
@@ -874,9 +872,9 @@ public final class DolbyAtmosActivity extends Activity {
     void refreshUi() {
         mRefreshing = true;
         try {
-            boolean headphone = DolbyController.isHeadphoneConnected(this);
             boolean advanced = DolbyController.isAdvancedMode(this);
-            boolean speakerLocked = !headphone && !advanced;
+            boolean canTune = DolbyController.canCustomize(this);
+            boolean speakerLocked = !canTune;
             boolean enabled = DolbyController.isEnabled(this);
             int profile = DolbyController.getProfile(this);
             int ieq = DolbyController.getIeqPreset(this);
@@ -949,8 +947,8 @@ public final class DolbyAtmosActivity extends Activity {
                 }
             }
 
-            /* 10-Band GEQ: identical to Headphone mode (only Music + IEQ Off, unlocked in Advanced Mode) */
-            boolean showGeq = showIeq && (ieq == DolbyController.IEQ_OFF) && (headphone || advanced);
+            /* 10-Band GEQ: unified headphone / advanced-speaker Music + IEQ Off path */
+            boolean showGeq = showIeq && (ieq == DolbyController.IEQ_OFF) && canTune;
             mGeqStrip.setVisibility(showGeq ? View.VISIBLE : View.GONE);
             mGeqSection.setVisibility(showGeq ? View.VISIBLE : View.GONE);
             if (showGeq) {
