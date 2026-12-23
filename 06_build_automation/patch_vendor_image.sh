@@ -353,7 +353,7 @@ PY
 import re, sys
 p = sys.argv[1]
 txt = open(p, "r", encoding="utf-8", errors="surrogateescape").read()
-lmk_props = {
+build_props = {
     "ro.lmk.use_minfree_levels": "false",
     "ro.lmk.thrashing_limit": "150",
     "ro.lmk.thrashing_limit_critical": "450",
@@ -361,8 +361,12 @@ lmk_props = {
     "ro.lmk.psi_partial_stall_ms": "100",
     "ro.lmk.psi_complete_stall_ms": "800",
     "ro.lmk.kill_heaviest_task": "true",
+    # liblog tag levels: silence vendor FPC HAL polling spam (vendor_init is
+    # allowed set_prop(log_tag_prop) in plat_sepolicy.cil)
+    "persist.log.tag.fpc_tac": "S",
+    "persist.log.tag.fpc_fingerprint_hal": "S",
 }
-for k, v in lmk_props.items():
+for k, v in build_props.items():
     pat = re.compile(rf"^{re.escape(k)}=.*$", re.M)
     if pat.search(txt):
         txt = pat.sub(f"{k}={v}", txt)
