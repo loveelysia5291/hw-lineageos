@@ -22,9 +22,10 @@ TAGS_LINE_RE = re.compile(r"^(ro\.(?:[a-z0-9_]+\.)?build\.tags)=.*$", re.MULTILI
 BUILD_TYPE_RE = re.compile(r"^(ro\.(?:[a-z0-9_]+\.)?build\.type)=.*$", re.MULTILINE)
 BUILD_FLAVOR_RE = re.compile(r"^(ro\.build\.flavor)=.*$", re.MULTILINE)
 BUILD_DESC_RE = re.compile(r"^(ro\.build\.description)=.*$", re.MULTILINE)
-# Drop LineageOS-specific read-only props that flag the ROM as a custom build.
+# Drop LineageOS-specific read-only props that flag the ROM as a custom build, plus any
+# global ro.build.version.emui left in base ROM images (Dolby gets it locally via GOT hook).
 LINEAGE_PROP_RE = re.compile(
-    r"^ro\.(?:lineage[A-Za-z0-9_.]*|lineagelegal\.[A-Za-z0-9_.]*|cm\.[A-Za-z0-9_.]*|modversion[A-Za-z0-9_.]*)=.*\n?",
+    r"^ro\.(?:lineage[A-Za-z0-9_.]*|lineagelegal\.[A-Za-z0-9_.]*|cm\.[A-Za-z0-9_.]*|modversion[A-Za-z0-9_.]*|build\.version\.emui)=.*\n?",
     re.MULTILINE,
 )
 
