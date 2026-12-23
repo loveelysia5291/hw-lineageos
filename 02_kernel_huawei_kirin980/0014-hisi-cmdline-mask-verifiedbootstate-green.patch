@@ -1,0 +1,33 @@
+diff --git a/init/main.c b/init/main.c
+index 17baeea..4c6c40d 100644
+--- a/init/main.c
++++ b/init/main.c
+@@ -397,6 +397,28 @@ static void __init setup_command_line(char *command_line)
+ 		memblock_virt_alloc(strlen(boot_command_line) + 1, 0);
+ 	static_command_line = memblock_virt_alloc(strlen(command_line) + 1, 0);
+ 	strcpy(saved_command_line, boot_command_line);
++
++	/*
++	 * /proc/cmdline feeds Android init's ro.boot.* properties.  Mask the
++	 * bootloader-reported unlocked/ORANGE verified boot state so userspace
++	 * sees the same GREEN state as a locked stock device.  The string is
++	 * only replaced in saved_command_line (the /proc/cmdline backing buffer);
++	 * the bootloader's actual AVB verification is untouched.
++	 */
++	{
++		static const char vb_old[] = "androidboot.verifiedbootstate=orange";
++		static const char vb_new[] = "androidboot.verifiedbootstate=green";
++		char *vb = strstr(saved_command_line, vb_old);
++
++		if (vb) {
++			memmove(vb + sizeof(vb_new) - 1,
++				vb + sizeof(vb_old) - 1,
++				strlen(vb + sizeof(vb_old) - 1) + 1);
++			memcpy(vb, vb_new, sizeof(vb_new) - 1);
++			pr_info("verifiedbootstate: /proc/cmdline masked to green\n");
++		}
++	}
++
+ 	strcpy(static_command_line, command_line);
+ }
+ 

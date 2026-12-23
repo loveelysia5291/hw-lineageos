@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Wed, 23 Dec 2026 12:00:00 +0800
+Subject: [PATCH] fingerprint: debounce spurious IRQ pulses and quiet hot-path logs
+
+The threaded fingerprint IRQ handler trusted a single gpio_get_value() sample
+and took fpc_ttw_wl / called sysfs_notify() immediately.  Screen-off spurious
+high pulses (~4 Hz) therefore kept fpc_ttw_wl active for tens of minutes,
+prevented autosleep, and made the vendor HAL loop on capture_image retval 6.
+
+Confirm the IRQ line is still active after 10 ms (and only then acquire the
+wakeup source / notify HAL), and drop the per-cycle hwlog_info calls in
+irq_get / ENABLE_IRQ / DISABLE_IRQ / SEND_UEVENT and pd_get_product_type()
+that flooded logcat and dmesg.  No functional path is removed.
+---
+diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
+--- a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
++++ b/drivers/huawei_platform/sensor/fingerprint/fingerprint.c
+@@ -153,9 +153,6 @@
+ 		pr_err("%s: USE_TP_IRQ\n", __func__);
+ 		return -EINVAL;
+ 	}
+-	hwlog_info("tui_flg is %d, fp_ready_flg is %d, fp_fiq_flg is %d\n",
+-		tui_flg, fp_ready_flg, fp_fiq_flg);
+-
+ 	mutex_lock(&tui_flg_lock);
+ 	if (tui_flg == false) {
+ 		irq = gpio_get_value(fp->irq_gpio);
+@@ -790,10 +787,22 @@
+ 		pr_err("%s: USE_TP_IRQ\n", __func__);
+ 		return IRQ_HANDLED;
+ 	}
+-	/* Filter transient low glitches on all boards before taking wakeup source */
++	/* Filter transient glitches before taking wakeup source */
++	irq_gpio = gpio_get_value(fp->irq_gpio);
++	if (irq_gpio == IRQ_GPIO_LOW)
++		return IRQ_HANDLED;
++
++	/*
++	 * Threaded IRQ: confirm the line stays active for 10 ms.  Short
++	 * spurious pulses otherwise keep fpc_ttw_wl permanently active and
++	 * make the vendor HAL capture/fail at ~4 Hz while the screen is off.
++	 */
++	msleep(10);
+ 	irq_gpio = gpio_get_value(fp->irq_gpio);
+ 	if (irq_gpio == IRQ_GPIO_LOW)
+ 		return IRQ_HANDLED;
++	if (!READ_ONCE(fp_ready_flg))
++		return IRQ_HANDLED;
+ 
+ #if defined(CONFIG_FB)
+ 	if (fp->wakeup_enabled && READ_ONCE(fp->fb_blank) != FB_BLANK_UNBLANK)
+@@ -1348,7 +1357,6 @@
+ 
+ static void fp_ioc_enable_irq(struct fp_data *fp)
+ {
+-	hwlog_info("fingerprint_ioctl FP_IOC_CMD_ENABLE_IRQ\n");
+ 	if (fp->use_tp_irq == USE_TP_IRQ) {
+ 		pr_err("%s: USE_TP_IRQ\n", __func__);
+ 		return;
+@@ -1371,7 +1379,6 @@
+ 
+ static void fp_ioc_disable_irq(struct fp_data *fp)
+ {
+-	hwlog_info("fingerprint_ioctl FP_IOC_CMD_DISABLE_IRQ\n");
+ 	if (fp->use_tp_irq == USE_TP_IRQ) {
+ 		pr_err("%s: USE_TP_IRQ\n", __func__);
+ 		return;
+@@ -1399,7 +1406,6 @@
+ 	}
+ 
+ 	fingerprint_input_report(fp, event);
+-	hwlog_info("fingerprint_ioctl FP_IOC_CMD_SEND_UEVENT\n");
+ 	return FP_RETURN_SUCCESS;
+ }
+ 
+diff --git a/drivers/huawei_platform/usb/pd/hw_pd.c b/drivers/huawei_platform/usb/pd/hw_pd.c
+--- a/drivers/huawei_platform/usb/pd/hw_pd.c
++++ b/drivers/huawei_platform/usb/pd/hw_pd.c
+@@ -651,7 +651,6 @@
+ 
+ int pd_get_product_type(void)
+ {
+-	hwlog_info("%s product type %d\n", __func__, g_pd_product_type);
+ 	return g_pd_product_type;
+ }
+ 

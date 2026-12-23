@@ -11,7 +11,6 @@ public final class ScreenshotTileService extends TileService {
     @Override
     public void onStartListening() {
         super.onStartListening();
-        ScreenshotAccessibilityService.ensureEnabled(this);
         Tile tile = getQsTile();
         if (tile != null) {
             tile.setLabel(getString(R.string.screenshot_title));

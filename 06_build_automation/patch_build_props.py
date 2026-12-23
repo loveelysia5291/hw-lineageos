@@ -12,10 +12,20 @@ import sys
 
 STOCK_FINGERPRINT = "HUAWEI/SCM-W09/HWSCM:10/HUAWEISCM-W09/10.0.0.230C636:user/release-keys"
 STOCK_SHIPPING_API = "28"
+STOCK_BUILD_FLAVOR = "SCM-W09-user"
+STOCK_BUILD_DESC = "SCM-W09-user 10.0.0 HUAWEISCM-W09 230-OVS-LGRP3 release-keys"
 
 FP_LINE_RE = re.compile(r"^(ro\.(?:[a-z0-9_]+\.)?build\.fingerprint)=.*$", re.MULTILINE)
 API_LINE_RE = re.compile(r"^(ro\.product\.first_api_level)=.*$", re.MULTILINE)
 CHAR_LINE_RE = re.compile(r"^(ro\.build\.characteristics)=.*$", re.MULTILINE)
+BUILD_TYPE_RE = re.compile(r"^(ro\.(?:[a-z0-9_]+\.)?build\.type)=.*$", re.MULTILINE)
+BUILD_FLAVOR_RE = re.compile(r"^(ro\.build\.flavor)=.*$", re.MULTILINE)
+BUILD_DESC_RE = re.compile(r"^(ro\.build\.description)=.*$", re.MULTILINE)
+# Drop LineageOS-specific read-only props that flag the ROM as a custom build.
+LINEAGE_PROP_RE = re.compile(
+    r"^ro\.(?:lineage[A-Za-z0-9_.]*|lineagelegal\.[A-Za-z0-9_.]*|cm\.[A-Za-z0-9_.]*|modversion[A-Za-z0-9_.]*)=.*\n?",
+    re.MULTILINE,
+)
 
 
 def normalize_build_prop_text(text: str) -> str:
@@ -27,6 +37,11 @@ def normalize_build_prop_text(text: str) -> str:
     out = FP_LINE_RE.sub(rf"\1={STOCK_FINGERPRINT}", out)
     out = API_LINE_RE.sub(rf"\1={STOCK_SHIPPING_API}", out)
     out = CHAR_LINE_RE.sub(r"\1=tablet", out)
+    # Present a consistent user (release) build instead of the LineageOS userdebug one.
+    out = BUILD_TYPE_RE.sub(r"\1=user", out)
+    out = BUILD_FLAVOR_RE.sub(rf"\1={STOCK_BUILD_FLAVOR}", out)
+    out = BUILD_DESC_RE.sub(rf"\1={STOCK_BUILD_DESC}", out)
+    out = LINEAGE_PROP_RE.sub("", out)
     return out
 
 
