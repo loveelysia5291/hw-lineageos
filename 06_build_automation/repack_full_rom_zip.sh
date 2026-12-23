@@ -261,6 +261,22 @@ PY
 
     python3 "${SCRIPT_DIR}/patch_build_props.py" "${MNT_PART}" "${default_ctx}"
 
+    if [[ "${part}" == "system" && -f "${MNT_PART}/etc/security/otacerts.zip" && -f "${REPO_ROOT}/06_build_automation/keys/lineage_schumann_ota.x509.pem" ]]; then
+        echo "==> Replacing testkey.x509.pem inside /system/etc/security/otacerts.zip with lineage_schumann_ota.x509.pem"
+        python3 - "${MNT_PART}/etc/security/otacerts.zip" "${REPO_ROOT}/06_build_automation/keys/lineage_schumann_ota.x509.pem" <<'PY'
+import sys, zipfile
+zip_path, cert_path = sys.argv[1], sys.argv[2]
+cert_data = open(cert_path, "rb").read()
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    zi = zipfile.ZipInfo("lineage_schumann_ota.x509.pem", date_time=(2008, 1, 1, 0, 0, 0))
+    zi.external_attr = 0o100644 << 16
+    zf.writestr(zi, cert_data)
+PY
+        chown 0:0 "${MNT_PART}/etc/security/otacerts.zip"
+        chmod 0644 "${MNT_PART}/etc/security/otacerts.zip"
+        set_xattr "${MNT_PART}/etc/security/otacerts.zip" "u:object_r:system_file:s0"
+    fi
+
     sync
     umount "${MNT_PART}"
     MNT_PART=""

@@ -28,6 +28,14 @@ long lseek(int fd, long offset, int whence) { (void)fd; (void)offset; (void)when
 int close(int fd) { (void)fd; return 0; }
 int poll(void *fds, unsigned long nfds, int timeout_ms) { (void)fds; (void)nfds; (void)timeout_ms; return 0; }
 int usleep(unsigned int usec) { (void)usec; return 0; }
+void *memset(void *s, int c, unsigned long n) { (void)c; (void)n; return s; }
+int pthread_mutex_init(void *mutex, const void *attr) { (void)mutex; (void)attr; return 0; }
+int pthread_mutex_lock(void *mutex) { (void)mutex; return 0; }
+int pthread_mutex_unlock(void *mutex) { (void)mutex; return 0; }
+int pthread_create(void *thread, const void *attr, void *(*start_routine)(void *), void *arg) {
+    (void)thread; (void)attr; (void)start_routine; (void)arg; return 0;
+}
+int pthread_detach(unsigned long thread) { (void)thread; return 0; }
 EOF
 
 cat > "${TMP_DIR}/libc.map" <<'EOF'
@@ -39,6 +47,12 @@ LIBC {
         close;
         poll;
         usleep;
+        memset;
+        pthread_mutex_init;
+        pthread_mutex_lock;
+        pthread_mutex_unlock;
+        pthread_create;
+        pthread_detach;
     local: *;
 };
 EOF
