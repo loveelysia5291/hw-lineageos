@@ -206,6 +206,8 @@ txt = re.sub(
     r"\g<1>0644\2",
     txt,
 )
+# Prevent stock init.kirin980.rc on-boot from enabling EMUI rcc background ZRAM compression
+txt = re.sub(r"^[ \t]*write[ \t]+/sys/kernel/rcc/enable[ \t]+1[ \t]*\n?", "", txt, flags=re.M)
 open(p, "w", encoding="utf-8", newline="\n").write(txt)
 PY
     chown 0:0 "${MNT_DIR}/etc/init/hw/init.kirin980.rc"
