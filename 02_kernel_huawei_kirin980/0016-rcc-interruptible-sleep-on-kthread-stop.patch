@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
+Date: Wed, 23 Dec 2026 20:20:00 +0800
+Subject: [PATCH 14/14] staging: android: rcc: allow kthread_stop() to interrupt BOOT_COMPLETE sleep
+
+rcc_thread() uses an uninterruptible ssleep(RCC_SLEEP_TIME) (200 s) when
+full_clean_flag is set on BOOT_COMPLETE. When userspace disables rcc via
+/sys/kernel/rcc/enable=0, rcc_thread_stop() -> kthread_stop() stalls
+vendor_init for up to 206 seconds waiting for ssleep(200) to finish.
+
+Replace ssleep(RCC_SLEEP_TIME) with wait_event_timeout() on rcc_sleep_wq
+checking kthread_should_stop(), and wake rcc_sleep_wq inside
+rcc_thread_stop() so disabling rcc returns immediately without blocking
+Android init or 4 GiB ZRAM + PSI lmkd memory management.
+---
+ drivers/staging/android/rcc.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+diff --git a/drivers/staging/android/rcc.c b/drivers/staging/android/rcc.c
+index edf9a18..4f53c9e 100755
+--- a/drivers/staging/android/rcc.c
++++ b/drivers/staging/android/rcc.c
+@@ -6,6 +6,7 @@
+ #include <linux/rwsem.h>
+ #include <linux/delay.h>
+ #include <linux/kthread.h>
++#include <linux/wait.h>
+ #include <linux/sysfs.h>
+ #include <linux/kobject.h>
+ #include <linux/cpu.h>
+@@ -25,6 +26,7 @@
+ /* Globals */
+ 
+ static struct rcc_module rcc_module;
++static DECLARE_WAIT_QUEUE_HEAD(rcc_sleep_wq);
+ 
+ static inline unsigned long elapsed_jiffies(unsigned long start)
+ {
+@@ -400,7 +402,11 @@ static int rcc_thread(void *unused)
+ 		}
+ 		pr_info("rcc try to run ,stat %u\n", ret);
+ 		if (rcc->full_clean_flag) {
+-			ssleep(RCC_SLEEP_TIME);
++			wait_event_timeout(rcc_sleep_wq,
++					   kthread_should_stop(),
++					   msecs_to_jiffies(RCC_SLEEP_TIME * 1000));
++			if (kthread_should_stop())
++				goto out;
+ 			rcc->wakeup_count++;
+ 			pr_info("rcc wakeup: full.\n");
+ 
+@@ -526,6 +532,7 @@ static void rcc_thread_stop(struct rcc_module *rcc)
+ 	if (!rcc->task)
+ 		return;
+ 	rcc_thread_wakeup(rcc);	/* need wakeup thread first. */
++	wake_up_all(&rcc_sleep_wq);
+ 	kthread_stop(rcc->task);
+ 	rcc->task = NULL;
+ 	pr_info("rcc: thread stopped.\n");
+-- 
+2.43.0
