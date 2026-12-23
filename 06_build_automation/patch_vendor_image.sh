@@ -282,7 +282,9 @@ if [[ -f "${MNT_DIR}/build.prop" ]]; then
 
 if [[ "${SELINUX_MODE}" == "enforcing" ]]; then
         # Core-domain properties cannot be set by vendor_init under Treble SELinux Enforcing;
-        # strip them from /vendor/build.prop and hand them off to /system_ext/etc/build.prop.
+        # strip them from /vendor/build.prop and hand the safe ones off to /system_ext/etc/build.prop.
+        # Note: ro.build.version.emui is stripped and intentionally NOT relocated (global EMUI prop
+        # stays unset); the Dolby library gets its EMUI 10.1 value via libswdap_quad's GOT hook.
         python3 - "${MNT_DIR}/build.prop" "${VENDOR_RELOCATED_PROPS_OUT:-}" <<'PY'
 import sys
 
@@ -303,7 +305,6 @@ core_only_keys = {
 relocated = {
     "sys.brightness.disable_gamma_conversion": "true",
     "ro.audio.monitorRotation": "true",
-    "ro.build.version.emui": "EmotionUI_10.1.0",
     "dalvik.vm.heaptargetutilization": "0.75",
     "dalvik.vm.heapminfree": "2m",
     "dalvik.vm.heapmaxfree": "8m",
@@ -354,11 +355,11 @@ p = sys.argv[1]
 txt = open(p, "r", encoding="utf-8", errors="surrogateescape").read()
 lmk_props = {
     "ro.lmk.use_minfree_levels": "false",
-    "ro.lmk.thrashing_limit": "50",
-    "ro.lmk.thrashing_limit_critical": "85",
+    "ro.lmk.thrashing_limit": "150",
+    "ro.lmk.thrashing_limit_critical": "450",
     "ro.lmk.swap_free_low_percentage": "10",
-    "ro.lmk.psi_partial_stall_ms": "70",
-    "ro.lmk.psi_complete_stall_ms": "500",
+    "ro.lmk.psi_partial_stall_ms": "100",
+    "ro.lmk.psi_complete_stall_ms": "800",
     "ro.lmk.kill_heaviest_task": "true",
 }
 for k, v in lmk_props.items():

@@ -7,9 +7,9 @@ ro.product.first_api_level=28
 
 # PSI-based userspace lmkd tuning for 4 GiB RAM + 4 GiB LZ4 ZRAM Kirin 980
 ro.lmk.use_minfree_levels=false
-ro.lmk.thrashing_limit=50
-ro.lmk.thrashing_limit_critical=85
+ro.lmk.thrashing_limit=150
+ro.lmk.thrashing_limit_critical=450
 ro.lmk.swap_free_low_percentage=10
-ro.lmk.psi_partial_stall_ms=70
-ro.lmk.psi_complete_stall_ms=500
+ro.lmk.psi_partial_stall_ms=100
+ro.lmk.psi_complete_stall_ms=800
 ro.lmk.kill_heaviest_task=true
