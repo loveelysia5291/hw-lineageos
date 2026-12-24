@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.lineageos.schumann.dolby"
-    android:versionCode="39"
+    android:versionCode="40"
     android:versionName="17.0">
 
     <uses-sdk
@@ -15,21 +15,24 @@
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
 
     <application
+        android:name=".DolbyApp"
         android:allowBackup="false"
         android:directBootAware="true"
         android:icon="@drawable/ic_dolby_settings"
         android:label="@string/dolby_title"
+        android:persistent="true"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.DayNight"
         android:usesNonSdkApi="true">
 
-        <!-- Settings -> 音效與震動 -> 杜比全景聲 -->
+        <!-- Settings -> 音效與震動 -> 杜比全景聲 (UI isolated in :ui so LMK never tears down AudioEffect) -->
         <activity
             android:name=".DolbyAtmosActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="true"
             android:label="@string/dolby_title"
             android:launchMode="singleTop"
+            android:process=":ui"
             android:showWhenLocked="true"
             android:turnScreenOn="true">
             <intent-filter>
@@ -60,7 +63,8 @@
             android:name=".DisplayColorModeActivity"
             android:exported="true"
             android:label="@string/color_mode_title"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:process=":ui">
             <intent-filter>
                 <action android:name="com.android.settings.action.IA_SETTINGS" />
                 <category android:name="android.intent.category.DEFAULT" />
