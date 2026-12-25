@@ -2,6 +2,13 @@
 # (eliminates trackPendingFrame: Invalid present fence stutter)
 ro.surface_flinger.running_without_sync_framework=false
 
+# Global double-buffering to drop 1 full VSync (~16.7 ms) of queue latency at 60 Hz
+ro.surface_flinger.max_frame_buffer_acquired_buffers=2
+
+# Enable Kirin audio HAL global low-latency output (FastMixer + AAudio MMAP)
+# while preserving 4-channel Dolby primary out
+persist.kirin.media.lowlatency.enable=true
+
 # Authentic factory launch API level for Huawei MediaPad M6 10.8 (EMUI 9.1 / Android 9 Pie)
 ro.product.first_api_level=28
 
