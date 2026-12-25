@@ -1,0 +1,56 @@
+diff --git a/drivers/devkit/tpkit/3_0/huawei_ts_kit_fsnode.c b/drivers/devkit/tpkit/3_0/huawei_ts_kit_fsnode.c
+--- a/drivers/devkit/tpkit/3_0/huawei_ts_kit_fsnode.c
++++ b/drivers/devkit/tpkit/3_0/huawei_ts_kit_fsnode.c
+@@ -735,24 +735,12 @@
+ static ssize_t ts_loglevel_show(struct device *dev,
+ 				struct device_attribute *attr, char *buf)
+ {
+-	int error;
+-	struct ts_kit_device_data *dev_data = g_ts_kit_platform_data.chip_data;
+-
+-	TS_LOG_INFO("ts_loglevel_show called\n");
+ 	if (dev == NULL) {
+ 		TS_LOG_ERR("dev is null\n");
+ 		return -EINVAL;
+ 	}
+ 
+-	error = snprintf(buf, MAX_STR_LEN, "%d -> %d\n",
+-		g_ts_kit_log_cfg, !g_ts_kit_log_cfg);
+-	g_ts_kit_log_cfg = !g_ts_kit_log_cfg;
+-
+-	if (dev_data->ops->chip_debug_switch)
+-		dev_data->ops->chip_debug_switch(g_ts_kit_log_cfg);
+-
+-	TS_LOG_INFO("ts_loglevel_show done\n");
+-	return error;
++	return snprintf(buf, MAX_STR_LEN, "%u\n", g_ts_kit_log_cfg);
+ }
+ 
+ static ssize_t ts_touch_window_show(struct device *dev,
+@@ -776,6 +764,26 @@
+ 			struct device_attribute *attr, const char *buf,
+ 			size_t count)
+ {
++	struct ts_kit_device_data *dev_data = g_ts_kit_platform_data.chip_data;
++	unsigned long val = 0;
++	int error;
++
++	if (dev == NULL) {
++		TS_LOG_ERR("dev is null\n");
++		return -EINVAL;
++	}
++
++	error = kstrtoul(buf, 0, &val);
++	if (error) {
++		TS_LOG_ERR("%s: invalid loglevel value: %d\n", __func__, error);
++		return error;
++	}
++
++	g_ts_kit_log_cfg = val ? 1 : 0;
++	if (dev_data && dev_data->ops && dev_data->ops->chip_debug_switch)
++		dev_data->ops->chip_debug_switch(g_ts_kit_log_cfg);
++
++	TS_LOG_INFO("%s: g_ts_kit_log_cfg=%u\n", __func__, g_ts_kit_log_cfg);
+ 	return count;
+ }
+ 
