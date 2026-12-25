@@ -48,12 +48,6 @@ extern long lseek(int fd, long offset, int whence);
 extern int close(int fd);
 extern int poll(struct schumann_pollfd *fds, unsigned long nfds, int timeout_ms);
 extern int usleep(uint32_t usec);
-extern int pthread_mutex_init(void *mutex, const void *attr);
-extern int pthread_mutex_lock(void *mutex);
-extern int pthread_mutex_unlock(void *mutex);
-extern int pthread_create(uintptr_t *thread, const void *attr,
-                          void *(*start_routine)(void *), void *arg);
-extern int pthread_detach(uintptr_t thread);
 
 #define ANDROID_LOG_INFO  4
 #define ANDROID_LOG_ERROR 6
@@ -73,16 +67,16 @@ extern int __android_log_print(int prio, const char *tag, const char *fmt, ...);
 
 /* Screen-ON adaptive post-capture idle backoff tiers (ms) */
 #define SCHUMANN_ON_FAST_MS     0
-#define SCHUMANN_ON_MEDIUM_MS   25
-#define SCHUMANN_ON_IDLE_MS     80
+#define SCHUMANN_ON_MEDIUM_MS   20
+#define SCHUMANN_ON_IDLE_MS     50
 
 /*
- * Fallback screen-OFF backoff if an event slips through before the display-blank
- * monitor enters TEE deep sleep (cancel -> fpc_tac_deep_sleep(1) + disable_irq).
+ * Screen-OFF standby tiers (ms). Kept well below kernel FPC_TTW_HOLD_TIME
+ * (1200 ms) and normal touch duration so quick screen-off unlock/reject taps
+ * are never missed while fp_dev holds irq_enabled=0 between captures.
  */
-#define SCHUMANN_OFF_RECENT_MS     40
-#define SCHUMANN_OFF_STANDBY_MS    120
-#define SCHUMANN_SLEEP_GRACE_MS    500
+#define SCHUMANN_OFF_RECENT_MS  40
+#define SCHUMANN_OFF_STANDBY_MS 120
 
 #define SCHUMANN_WAKE_RESET_GAP_MS 1800ULL
 
@@ -133,8 +127,6 @@ typedef enum fingerprint_acquired_info {
     FINGERPRINT_ACQUIRED_VENDOR_BASE = 1000,
 } fingerprint_acquired_info_t;
 
-#define FINGERPRINT_ERROR_CANCELED 5
-
 /* Huawei proprietary acquired vendor notifications */
 #define HUAWEI_FP_ACQUIRED_FINGER_DOWN (FINGERPRINT_ACQUIRED_VENDOR_BASE + 1001)
 #define HUAWEI_FP_ACQUIRED_FINGER_UP   (FINGERPRINT_ACQUIRED_VENDOR_BASE + 1002)
@@ -143,19 +135,12 @@ typedef struct fingerprint_acquired {
     int32_t acquired_info;
 } fingerprint_acquired_t;
 
-typedef struct fingerprint_authenticated {
-    uint32_t gid;
-    uint32_t fid;
-} fingerprint_authenticated_t;
-
 typedef struct fingerprint_msg {
     int32_t type;
     union {
         uint64_t _align_u64;
         uint8_t _raw[80];
-        int32_t error;
         fingerprint_acquired_t acquired;
-        fingerprint_authenticated_t authenticated;
     } data;
 } fingerprint_msg_t;
 
@@ -166,18 +151,6 @@ typedef struct fingerprint_device {
     fingerprint_notify_t notify;
     int (*set_notify)(struct fingerprint_device *dev,
                       fingerprint_notify_t notify);
-    uint64_t (*pre_enroll)(struct fingerprint_device *dev);
-    int (*enroll)(struct fingerprint_device *dev, const void *hat,
-                  uint32_t gid, uint32_t timeout_sec);
-    int (*post_enroll)(struct fingerprint_device *dev);
-    uint64_t (*get_authenticator_id)(struct fingerprint_device *dev);
-    int (*cancel)(struct fingerprint_device *dev);
-    int (*enumerate)(struct fingerprint_device *dev);
-    int (*remove)(struct fingerprint_device *dev, uint32_t gid, uint32_t fid);
-    int (*set_active_group)(struct fingerprint_device *dev, uint32_t gid,
-                            const char *store_path);
-    int (*authenticate)(struct fingerprint_device *dev, uint64_t operation_id,
-                        uint32_t gid);
 } fingerprint_device_t;
 
 /* Compile-time ABI assertions verified against Huawei kirin980 LP64 binaries */
@@ -187,49 +160,20 @@ _Static_assert(offsetof(fingerprint_device_t, notify) == 0x78,
                "fingerprint_device_t.notify LP64 offset mismatch");
 _Static_assert(offsetof(fingerprint_device_t, set_notify) == 0x80,
                "fingerprint_device_t.set_notify LP64 offset mismatch");
-_Static_assert(offsetof(fingerprint_device_t, enroll) == 0x90,
-               "fingerprint_device_t.enroll LP64 offset mismatch");
-_Static_assert(offsetof(fingerprint_device_t, cancel) == 0xa8,
-               "fingerprint_device_t.cancel LP64 offset mismatch");
-_Static_assert(offsetof(fingerprint_device_t, authenticate) == 0xc8,
-               "fingerprint_device_t.authenticate LP64 offset mismatch");
 _Static_assert(offsetof(fingerprint_msg_t, type) == 0x00,
                "fingerprint_msg_t.type offset mismatch");
-_Static_assert(offsetof(fingerprint_msg_t, data.error) == 0x08,
-               "fingerprint_msg_t.error LP64 offset mismatch");
 _Static_assert(offsetof(fingerprint_msg_t, data.acquired.acquired_info) == 0x08,
                "fingerprint_msg_t.acquired_info LP64 offset mismatch");
-_Static_assert(offsetof(fingerprint_msg_t, data.authenticated.fid) == 0x0c,
-               "fingerprint_msg_t.authenticated.fid LP64 offset mismatch");
 
 static void *g_vendor_dso = NULL;
 static const hw_module_t *g_vendor_hmi = NULL;
 static int (*g_vendor_set_notify)(fingerprint_device_t *dev,
                                   fingerprint_notify_t notify) = NULL;
-static int (*g_vendor_enroll)(fingerprint_device_t *dev, const void *hat,
-                              uint32_t gid, uint32_t timeout_sec) = NULL;
-static int (*g_vendor_cancel)(fingerprint_device_t *dev) = NULL;
-static int (*g_vendor_authenticate)(fingerprint_device_t *dev,
-                                    uint64_t operation_id, uint32_t gid) = NULL;
 static fingerprint_notify_t g_framework_notify = NULL;
 static uint32_t g_false_irq_streak = 0;
 static uint64_t g_last_false_irq_ms = 0;
 static int g_fb_blank_fd = -2; /* -2 = uninitialized, -1 = unavailable */
 static int g_fp_irq_fd = -2;   /* -2 = uninitialized, -1 = unavailable */
-
-typedef struct {
-    uint64_t storage[8]; /* >= sizeof(pthread_mutex_t) on Bionic LP64 (40B) */
-} schumann_mutex_t;
-
-static schumann_mutex_t g_state_lock;
-static int g_lock_inited = 0;
-static int g_sleep_thread_started = 0;
-static fingerprint_device_t *g_auth_dev = NULL;
-static uint64_t g_auth_op_id = 0;
-static uint32_t g_auth_gid = 0;
-static int g_auth_active = 0;
-static int g_paused_for_sleep = 0;
-static int g_suppress_next_cancel_err = 0;
 
 static inline uint64_t schumann_monotonic_ms(void)
 {
@@ -295,136 +239,11 @@ static int schumann_arm_irq_fd(void)
     return fd;
 }
 
-static void schumann_emit_canceled(void)
-{
-    fingerprint_notify_t cb = __atomic_load_n(&g_framework_notify, __ATOMIC_ACQUIRE);
-    if (!cb) {
-        return;
-    }
-    fingerprint_msg_t msg;
-    __builtin_memset(&msg, 0, sizeof(msg));
-    msg.type = FINGERPRINT_ERROR;
-    msg.data.error = FINGERPRINT_ERROR_CANCELED;
-    cb(&msg);
-}
-
-static int read_fb_blank_fd(int fd)
-{
-    if (fd < 0 || lseek(fd, 0, SEEK_SET) < 0) {
-        return 0;
-    }
-    char buf[16];
-    long n = read(fd, buf, sizeof(buf) - 1U);
-    if (n <= 0) {
-        return 0;
-    }
-    buf[n] = '\0';
-    return (buf[0] == '0') ? 0 : 1;
-}
-
-static void *schumann_fb_sleep_thread(void *arg)
-{
-    (void)arg;
-    int fd = open(FP_FB_BLANK_SYSFS, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        ALOGE("Cannot open %s for deep-sleep monitor", FP_FB_BLANK_SYSFS);
-        return NULL;
-    }
-
-    struct schumann_pollfd pfd;
-    pfd.fd = fd;
-    pfd.events = POLLPRI | POLLERR;
-
-    int prev_off = read_fb_blank_fd(fd);
-    for (;;) {
-        pfd.revents = 0;
-        if (poll(&pfd, 1UL, -1) < 0) {
-            usleep(100000U);
-            continue;
-        }
-        int cur_off = read_fb_blank_fd(fd);
-        if (cur_off == prev_off) {
-            continue;
-        }
-        if (cur_off) {
-            /* Brief grace period avoids cancel/re-auth churn on quick power-button toggles */
-            pfd.revents = 0;
-            (void)poll(&pfd, 1UL, SCHUMANN_SLEEP_GRACE_MS);
-            cur_off = read_fb_blank_fd(fd);
-            if (!cur_off) {
-                prev_off = 0;
-                continue;
-            }
-            prev_off = 1;
-
-            fingerprint_device_t *dev = NULL;
-            pthread_mutex_lock(&g_state_lock);
-            if (g_auth_active && !g_paused_for_sleep && g_auth_dev && g_vendor_cancel) {
-                g_paused_for_sleep = 1;
-                g_suppress_next_cancel_err++;
-                dev = g_auth_dev;
-            }
-            pthread_mutex_unlock(&g_state_lock);
-
-            if (dev) {
-                ALOGI("Screen off: entering vendor fpc_tac_deep_sleep");
-                g_vendor_cancel(dev);
-            }
-        } else {
-            prev_off = 0;
-
-            fingerprint_device_t *dev = NULL;
-            uint64_t op_id = 0;
-            uint32_t gid = 0;
-            pthread_mutex_lock(&g_state_lock);
-            if (g_auth_active && g_paused_for_sleep && g_auth_dev && g_vendor_authenticate) {
-                g_paused_for_sleep = 0;
-                dev = g_auth_dev;
-                op_id = g_auth_op_id;
-                gid = g_auth_gid;
-            }
-            pthread_mutex_unlock(&g_state_lock);
-
-            if (dev) {
-                ALOGI("Screen on: waking fingerprint authenticate");
-                g_vendor_authenticate(dev, op_id, gid);
-            }
-        }
-    }
-    return NULL;
-}
-
 static void schumann_notify_filter(const fingerprint_msg_t *msg)
 {
     fingerprint_notify_t cb = __atomic_load_n(&g_framework_notify, __ATOMIC_ACQUIRE);
     if (!msg || !cb) {
         return;
-    }
-
-    if (msg->type == FINGERPRINT_ERROR) {
-        if (msg->data.error == FINGERPRINT_ERROR_CANCELED) {
-            pthread_mutex_lock(&g_state_lock);
-            if (g_suppress_next_cancel_err > 0) {
-                g_suppress_next_cancel_err--;
-                pthread_mutex_unlock(&g_state_lock);
-                return;
-            }
-            g_auth_active = 0;
-            g_paused_for_sleep = 0;
-            pthread_mutex_unlock(&g_state_lock);
-        } else {
-            pthread_mutex_lock(&g_state_lock);
-            g_auth_active = 0;
-            g_paused_for_sleep = 0;
-            pthread_mutex_unlock(&g_state_lock);
-        }
-    } else if (msg->type == FINGERPRINT_AUTHENTICATED) {
-        if (msg->data.authenticated.fid != 0U) {
-            pthread_mutex_lock(&g_state_lock);
-            g_auth_active = 0;
-            g_paused_for_sleep = 0;
-            pthread_mutex_unlock(&g_state_lock);
-        }
     }
 
     if (msg->type == FINGERPRINT_ACQUIRED) {
@@ -513,55 +332,6 @@ static void schumann_notify_filter(const fingerprint_msg_t *msg)
     cb(msg);
 }
 
-static int schumann_enroll(fingerprint_device_t *dev, const void *hat,
-                           uint32_t gid, uint32_t timeout_sec)
-{
-    pthread_mutex_lock(&g_state_lock);
-    g_auth_active = 0;
-    g_paused_for_sleep = 0;
-    pthread_mutex_unlock(&g_state_lock);
-    return g_vendor_enroll ? g_vendor_enroll(dev, hat, gid, timeout_sec) : -22;
-}
-
-static int schumann_cancel(fingerprint_device_t *dev)
-{
-    pthread_mutex_lock(&g_state_lock);
-    int was_paused = g_paused_for_sleep;
-    g_auth_active = 0;
-    g_paused_for_sleep = 0;
-    pthread_mutex_unlock(&g_state_lock);
-
-    if (was_paused) {
-        schumann_emit_canceled();
-        return 0;
-    }
-    return g_vendor_cancel ? g_vendor_cancel(dev) : -22;
-}
-
-static int schumann_authenticate(fingerprint_device_t *dev,
-                                 uint64_t operation_id, uint32_t gid)
-{
-    int screen_off = schumann_read_fb_blank(NULL);
-
-    pthread_mutex_lock(&g_state_lock);
-    g_auth_dev = dev;
-    g_auth_op_id = operation_id;
-    g_auth_gid = gid;
-    g_auth_active = 1;
-    if (screen_off) {
-        g_paused_for_sleep = 1;
-        pthread_mutex_unlock(&g_state_lock);
-        ALOGI("Screen off: holding fingerprint sensor in TEE deep sleep");
-        return 0;
-    }
-    g_paused_for_sleep = 0;
-    pthread_mutex_unlock(&g_state_lock);
-
-    return g_vendor_authenticate
-            ? g_vendor_authenticate(dev, operation_id, gid)
-            : -22;
-}
-
 static int schumann_set_notify(fingerprint_device_t *dev,
                                fingerprint_notify_t notify)
 {
@@ -581,11 +351,6 @@ static int schumann_fp_open(const hw_module_t *module, const char *id,
     (void)module;
     if (!device) {
         return -22; /* -EINVAL */
-    }
-
-    if (!g_lock_inited) {
-        pthread_mutex_init(&g_state_lock, NULL);
-        g_lock_inited = 1;
     }
 
     if (!g_vendor_dso) {
@@ -617,35 +382,14 @@ static int schumann_fp_open(const hw_module_t *module, const char *id,
     /*
      * Return Huawei's native hw_fingerprint_device_t allocation in-place so all
      * extended vendor fields (+0x280 FIDO / virtual_cmd_server / calibration)
-     * remain 100% intact, hooking only the standard vtable entries needed for
-     * display-blank TEE deep sleep and acquired event filtering.
+     * remain 100% intact, hooking only set_notify (+0x80).
      */
     fingerprint_device_t *fp_dev = (fingerprint_device_t *)vendor_dev;
     g_vendor_set_notify = fp_dev->set_notify;
-    g_vendor_enroll = fp_dev->enroll;
-    g_vendor_cancel = fp_dev->cancel;
-    g_vendor_authenticate = fp_dev->authenticate;
     fp_dev->set_notify = schumann_set_notify;
-    if (g_vendor_enroll) {
-        fp_dev->enroll = schumann_enroll;
-    }
-    if (g_vendor_cancel) {
-        fp_dev->cancel = schumann_cancel;
-    }
-    if (g_vendor_authenticate) {
-        fp_dev->authenticate = schumann_authenticate;
-    }
-
-    if (!g_sleep_thread_started) {
-        uintptr_t tid = 0;
-        if (pthread_create(&tid, NULL, schumann_fb_sleep_thread, NULL) == 0) {
-            pthread_detach(tid);
-            g_sleep_thread_started = 1;
-        }
-    }
 
     *device = vendor_dev;
-    ALOGI("Loaded Schumann EMUI-sleep fingerprint HAL wrapper for %s",
+    ALOGI("Loaded Schumann display-aware fingerprint HAL filter wrapping %s",
           VENDOR_FP_MODULE_PATH);
     return 0;
 }

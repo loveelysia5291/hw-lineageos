@@ -1,15 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: LineageOS Kirin980 Maintainer <maintainer@lineageos.org>
 Date: Wed, 23 Dec 2026 12:00:00 +0800
-Subject: [PATCH] fingerprint: debounce spurious IRQ pulses and quiet hot-path logs
+Subject: [PATCH] fingerprint: gate IRQ on fp_ready_flg and quiet hot-path logs
 
-The threaded fingerprint IRQ handler trusted a single gpio_get_value() sample
-and took fpc_ttw_wl / called sysfs_notify() immediately.  Screen-off spurious
-high pulses (~4 Hz) therefore kept fpc_ttw_wl active for tens of minutes,
-prevented autosleep, and made the vendor HAL loop on capture_image retval 6.
+Live measurement on SCM-W09 (CDFinger FPS1256S) showed that spurious
+screen-off IRQ pulses remain HIGH for >10 ms until SPI clears them, so a
+10 ms msleep() debounce in the threaded IRQ handler blocked 0 of the 8 Hz
+pulses while adding +10 ms latency to real touches.
 
-Confirm the IRQ line is still active after 10 ms (and only then acquire the
-wakeup source / notify HAL), and drop the per-cycle hwlog_info calls in
+Drop the msleep(10) delay, keep the fp_ready_flg guard so notifications are
+suppressed while IRQ is disabled, and drop the per-cycle hwlog_info calls in
 irq_get / ENABLE_IRQ / DISABLE_IRQ / SEND_UEVENT and pd_get_product_type()
 that flooded logcat and dmesg.  No functional path is removed.
 ---
@@ -26,22 +26,11 @@ diff --git a/drivers/huawei_platform/sensor/fingerprint/fingerprint.c b/drivers/
  	mutex_lock(&tui_flg_lock);
  	if (tui_flg == false) {
  		irq = gpio_get_value(fp->irq_gpio);
-@@ -790,10 +787,22 @@
+@@ -790,10 +787,12 @@
  		pr_err("%s: USE_TP_IRQ\n", __func__);
  		return IRQ_HANDLED;
  	}
--	/* Filter transient low glitches on all boards before taking wakeup source */
-+	/* Filter transient glitches before taking wakeup source */
-+	irq_gpio = gpio_get_value(fp->irq_gpio);
-+	if (irq_gpio == IRQ_GPIO_LOW)
-+		return IRQ_HANDLED;
-+
-+	/*
-+	 * Threaded IRQ: confirm the line stays active for 10 ms.  Short
-+	 * spurious pulses otherwise keep fpc_ttw_wl permanently active and
-+	 * make the vendor HAL capture/fail at ~4 Hz while the screen is off.
-+	 */
-+	msleep(10);
+ 	/* Filter transient low glitches on all boards before taking wakeup source */
  	irq_gpio = gpio_get_value(fp->irq_gpio);
  	if (irq_gpio == IRQ_GPIO_LOW)
  		return IRQ_HANDLED;
