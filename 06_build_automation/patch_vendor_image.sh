@@ -314,6 +314,7 @@ relocated = {
     "dalvik.vm.heapmaxfree": "8m",
     "aaudio.mmap_policy": "2",
     "aaudio.mmap_exclusive_policy": "1",
+    "ro.input.resampling": "0",
 }
 kept = []
 for raw_line in open(build_prop_path, "r", encoding="utf-8", errors="surrogateescape"):
@@ -347,6 +348,11 @@ PY
         else
             printf "ro.audio.monitorRotation=true\n" >> "${MNT_DIR}/build.prop"
         fi
+        if grep -q "^ro\.input\.resampling=" "${MNT_DIR}/build.prop"; then
+            sed -i 's/^ro\.input\.resampling=.*/ro.input.resampling=0/' "${MNT_DIR}/build.prop"
+        else
+            printf "ro.input.resampling=0\n" >> "${MNT_DIR}/build.prop"
+        fi
     fi
     if grep -q "^ro\.hardware\.fingerprint=" "${MNT_DIR}/build.prop"; then
         sed -i 's/^ro\.hardware\.fingerprint=.*/ro.hardware.fingerprint=schumann/' "${MNT_DIR}/build.prop"
@@ -367,6 +373,9 @@ build_props = {
     "ro.lmk.psi_partial_stall_ms": "150",
     "ro.lmk.psi_complete_stall_ms": "800",
     "ro.lmk.kill_heaviest_task": "true",
+    # Global double-buffering & Kirin HAL low-latency audio path
+    "ro.surface_flinger.max_frame_buffer_acquired_buffers": "2",
+    "persist.kirin.media.lowlatency.enable": "true",
     # liblog tag levels: silence vendor FPC HAL & audio circular-queue log spam
     # (vendor_init is allowed set_prop(log_tag_prop) in plat_sepolicy.cil)
     "persist.log.tag.fpc_tac": "S",
@@ -466,6 +475,30 @@ new_txt, count = pat.subn(r'\1AUDIO_FORMAT_PCM_FLOAT\2AUDIO_CHANNEL_OUT_QUAD\3',
 if count == 0:
     print("ERROR: primary out profile not matched in audio_policy_configuration.xml", file=sys.stderr)
     sys.exit(1)
+
+if 'name="lowlatency out"' not in new_txt:
+    ll_ports = (
+        '\n                <mixPort name="lowlatency out" role="source" flags="AUDIO_OUTPUT_FLAG_FAST">'
+        '\n                    <profile name="" format="AUDIO_FORMAT_PCM_FLOAT"'
+        '\n                             samplingRates="48000"'
+        '\n                             channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>'
+        '\n                </mixPort>'
+        '\n                <mixPort name="mmap out" role="source" flags="AUDIO_OUTPUT_FLAG_DIRECT|AUDIO_OUTPUT_FLAG_MMAP_NOIRQ">'
+        '\n                    <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"'
+        '\n                             samplingRates="48000"'
+        '\n                             channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>'
+        '\n                </mixPort>'
+    )
+    primary_end = re.compile(r'(<mixPort\s+name="primary out"[^>]*>.*?</mixPort>)', re.S)
+    new_txt, mp_cnt = primary_end.subn(r'\1' + ll_ports, new_txt, count=1)
+    if mp_cnt == 0:
+        print("ERROR: could not insert lowlatency/mmap mixPorts", file=sys.stderr)
+        sys.exit(1)
+
+for sink in ("Earpiece", "Speaker", "Wired Headset", "Wired Headphones"):
+    rpat = re.compile(rf'(<route\s+type="mix"\s+sink="{re.escape(sink)}"\s+sources=")primary out(")')
+    new_txt = rpat.sub(r'\1primary out,lowlatency out,mmap out\2', new_txt)
+
 open(p, "w", encoding="utf-8", newline="\n").write(new_txt)
 PY
     chown 0:0 "${MNT_DIR}/etc/audio_policy_configuration.xml"
