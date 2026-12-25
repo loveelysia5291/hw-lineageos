@@ -311,6 +311,50 @@ PY
             chmod 0644 "${SYS_LIB64}/libaudiohal.so"
             set_xattr "${SYS_LIB64}/libaudiohal.so" "u:object_r:system_lib_file:s0"
         fi
+        SYS_TP=""
+        if [[ -f "${MNT_PART}/etc/task_profiles.json" ]]; then
+            SYS_TP="${MNT_PART}/etc/task_profiles.json"
+        elif [[ -f "${MNT_PART}/system/etc/task_profiles.json" ]]; then
+            SYS_TP="${MNT_PART}/system/etc/task_profiles.json"
+        fi
+        if [[ -n "${SYS_TP}" ]]; then
+            echo "==> Promoting SFMainPolicy & SFRenderEnginePolicy out of system-background (0-3) into top-app (0-7)"
+            python3 - "${SYS_TP}" <<'PY'
+import json, sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as fp:
+    data = json.load(fp)
+changed = 0
+for prof in data.get("Profiles", []):
+    if prof.get("Name") in ("SFMainPolicy", "SFRenderEnginePolicy"):
+        for act in prof.get("Actions", []):
+            params = act.get("Params", {})
+            if params.get("Controller") == "cpuset" and params.get("Path") == "system-background":
+                params["Path"] = "top-app"
+                changed += 1
+if changed:
+    with open(p, "w", encoding="utf-8", newline="\n") as fp:
+        json.dump(data, fp, indent=2)
+        fp.write("\n")
+    print(f"[task_profiles] Updated {changed} SurfaceFlinger cpuset actions -> top-app")
+PY
+            chown 0:0 "${SYS_TP}"
+            chmod 0644 "${SYS_TP}"
+            set_xattr "${SYS_TP}" "u:object_r:system_file:s0"
+        fi
+        SYS_BP=""
+        if [[ -f "${MNT_PART}/build.prop" ]]; then
+            SYS_BP="${MNT_PART}/build.prop"
+        elif [[ -f "${MNT_PART}/system/build.prop" ]]; then
+            SYS_BP="${MNT_PART}/system/build.prop"
+        fi
+        if [[ -n "${SYS_BP}" ]] && grep -q "^dalvik\.vm\.usap_pool_enabled=false" "${SYS_BP}"; then
+            echo "==> Enabling ART USAP Zygote pre-fork pool in ${SYS_BP} for faster cold app launches"
+            sed -i 's/^dalvik\.vm\.usap_pool_enabled=false/dalvik.vm.usap_pool_enabled=true/' "${SYS_BP}"
+            chown 0:0 "${SYS_BP}"
+            chmod 0644 "${SYS_BP}"
+            set_xattr "${SYS_BP}" "u:object_r:system_file:s0"
+        fi
     fi
 
     if [[ "${part}" == "system" && -f "${MNT_PART}/etc/security/otacerts.zip" && -f "${REPO_ROOT}/06_build_automation/keys/lineage_schumann_ota.x509.pem" ]]; then

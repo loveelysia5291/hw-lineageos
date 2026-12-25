@@ -51,8 +51,8 @@
             "Name": "CPULittleClusterDownRateLimit",
             "Path": "/sys/devices/system/cpu/cpufreq/policy0/schedutil/down_rate_limit_us",
             "Values": [
-                "10000",
-                "2000"
+                "20000",
+                "10000"
             ],
             "DefaultIndex": 0,
             "ResetOnInit": true
@@ -110,8 +110,8 @@
             "Name": "CPUMiddleClusterDownRateLimit",
             "Path": "/sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us",
             "Values": [
-                "10000",
-                "2000"
+                "20000",
+                "10000"
             ],
             "DefaultIndex": 0,
             "ResetOnInit": true
@@ -171,8 +171,8 @@
             "Name": "CPUBigClusterDownRateLimit",
             "Path": "/sys/devices/system/cpu/cpufreq/policy6/schedutil/down_rate_limit_us",
             "Values": [
-                "15000",
-                "2000"
+                "25000",
+                "15000"
             ],
             "DefaultIndex": 0,
             "ResetOnInit": true
@@ -244,6 +244,16 @@
             "ResetOnInit": true
         },
         {
+            "Name": "GPUSceneAware",
+            "Path": "/sys/class/devfreq/gpufreq/gpu_scene_aware/scene",
+            "Values": [
+                "1",
+                "0"
+            ],
+            "DefaultIndex": 1,
+            "ResetOnInit": true
+        },
+        {
             "Name": "CPUBigClusterCoreCtlMinCpus",
             "Path": "/sys/devices/system/cpu/cpu6/core_ctl/min_cpus",
             "Values": [
@@ -261,9 +271,21 @@
                 "100",
                 "40",
                 "25",
+                "15",
                 "10"
             ],
-            "DefaultIndex": 3,
+            "DefaultIndex": 4,
+            "ResetOnInit": true
+        },
+        {
+            "Name": "TAFreqBoost",
+            "Path": "/dev/stune/top-app/schedtune.freq_boost",
+            "Values": [
+                "30",
+                "15",
+                "0"
+            ],
+            "DefaultIndex": 2,
             "ResetOnInit": true
         },
         {
@@ -278,6 +300,17 @@
                 "5"
             ],
             "DefaultIndex": 5,
+            "ResetOnInit": true
+        },
+        {
+            "Name": "FGFreqBoost",
+            "Path": "/dev/stune/foreground/schedtune.freq_boost",
+            "Values": [
+                "20",
+                "10",
+                "0"
+            ],
+            "DefaultIndex": 2,
             "ResetOnInit": true
         },
         {
@@ -304,9 +337,10 @@
             "Path": "/sys/class/thermal/thermal_zone0/sustainable_power",
             "Values": [
                 "10000",
+                "8000",
                 "4500"
             ],
-            "DefaultIndex": 1,
+            "DefaultIndex": 2,
             "ResetOnInit": true
         },
         {
@@ -351,13 +385,13 @@
             "PowerHint": "INTERACTION",
             "Node": "CPULittleClusterMinFreq",
             "Duration": 1200,
-            "Value": "1152000"
+            "Value": "1248000"
         },
         {
             "PowerHint": "INTERACTION",
             "Node": "CPUMiddleClusterMinFreq",
             "Duration": 1200,
-            "Value": "1306000"
+            "Value": "1402000"
         },
         {
             "PowerHint": "INTERACTION",
@@ -385,6 +419,12 @@
         },
         {
             "PowerHint": "INTERACTION",
+            "Node": "GPUSceneAware",
+            "Duration": 1200,
+            "Value": "1"
+        },
+        {
+            "PowerHint": "INTERACTION",
             "Node": "EASSchedBoost",
             "Duration": 1200,
             "Value": "1"
@@ -397,7 +437,19 @@
         },
         {
             "PowerHint": "INTERACTION",
+            "Node": "TAFreqBoost",
+            "Duration": 1200,
+            "Value": "15"
+        },
+        {
+            "PowerHint": "INTERACTION",
             "Node": "FGSchedtuneBoost",
+            "Duration": 1200,
+            "Value": "10"
+        },
+        {
+            "PowerHint": "INTERACTION",
+            "Node": "FGFreqBoost",
             "Duration": 1200,
             "Value": "10"
         },
@@ -417,7 +469,7 @@
             "PowerHint": "INTERACTIVE",
             "Node": "CPULittleClusterDownRateLimit",
             "Duration": 0,
-            "Value": "10000"
+            "Value": "20000"
         },
         {
             "PowerHint": "INTERACTIVE",
@@ -429,7 +481,7 @@
             "PowerHint": "INTERACTIVE",
             "Node": "CPUMiddleClusterDownRateLimit",
             "Duration": 0,
-            "Value": "10000"
+            "Value": "20000"
         },
         {
             "PowerHint": "INTERACTIVE",
@@ -441,7 +493,49 @@
             "PowerHint": "INTERACTIVE",
             "Node": "CPUBigClusterDownRateLimit",
             "Duration": 0,
-            "Value": "15000"
+            "Value": "25000"
+        },
+        {
+            "PowerHint": "INTERACTIVE",
+            "Node": "CPUBigClusterCoreCtlMinCpus",
+            "Duration": 0,
+            "Value": "1"
+        },
+        {
+            "PowerHint": "INTERACTIVE",
+            "Node": "DDRMinFreq",
+            "Duration": 0,
+            "Value": "673000000"
+        },
+        {
+            "PowerHint": "INTERACTIVE",
+            "Node": "GPUMinFreq",
+            "Duration": 0,
+            "Value": "208000000"
+        },
+        {
+            "PowerHint": "INTERACTIVE",
+            "Node": "GPUSceneAware",
+            "Duration": 0,
+            "Value": "1"
+        },
+        {
+            "PowerHint": "INTERACTIVE",
+            "Node": "TASchedtuneBoost",
+            "Duration": 0,
+            "Value": "15"
+        },
+        {
+            "PowerHint": "INTERACTIVE",
+            "Node": "FGSchedtuneBoost",
+            "Duration": 0,
+            "Value": "10"
+        },
+        {
+            "PowerHint": "INTERACTIVE",
+            "Node": "IPASustainablePower",
+            "Duration": 0,
+            "Value": "8000"
         },
         {
             "PowerHint": "LAUNCH",
@@ -481,6 +575,12 @@
         },
         {
             "PowerHint": "LAUNCH",
+            "Node": "GPUSceneAware",
+            "Duration": 2500,
+            "Value": "1"
+        },
+        {
+            "PowerHint": "LAUNCH",
             "Node": "EASSchedBoost",
             "Duration": 2500,
             "Value": "1"
@@ -493,9 +593,21 @@
         },
         {
             "PowerHint": "LAUNCH",
+            "Node": "TAFreqBoost",
+            "Duration": 2500,
+            "Value": "30"
+        },
+        {
+            "PowerHint": "LAUNCH",
             "Node": "FGSchedtuneBoost",
             "Duration": 2500,
             "Value": "50"
+        },
+        {
+            "PowerHint": "LAUNCH",
+            "Node": "FGFreqBoost",
+            "Duration": 2500,
+            "Value": "20"
         },
         {
             "PowerHint": "LAUNCH",
@@ -508,6 +620,30 @@
             "Node": "IPASustainablePower",
             "Duration": 2500,
             "Value": "10000"
+        },
+        {
+            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
+            "Node": "CPUMiddleClusterMinFreq",
+            "Duration": 120,
+            "Value": "1402000"
+        },
+        {
+            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
+            "Node": "DDRMinFreq",
+            "Duration": 120,
+            "Value": "1244000000"
+        },
+        {
+            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
+            "Node": "GPUMinFreq",
+            "Duration": 120,
+            "Value": "332000000"
+        },
+        {
+            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
+            "Node": "GPUSceneAware",
+            "Duration": 120,
+            "Value": "1"
         },
         {
             "PowerHint": "AUDIO_STREAMING_LOW_LATENCY",
@@ -549,19 +685,25 @@
             "PowerHint": "EXPENSIVE_RENDERING",
             "Node": "GPUMinFreq",
             "Duration": 0,
-            "Value": "490000000"
+            "Value": "277000000"
+        },
+        {
+            "PowerHint": "EXPENSIVE_RENDERING",
+            "Node": "GPUSceneAware",
+            "Duration": 0,
+            "Value": "1"
         },
         {
             "PowerHint": "EXPENSIVE_RENDERING",
             "Node": "DDRMinFreq",
             "Duration": 0,
-            "Value": "1244000000"
+            "Value": "830000000"
         },
         {
             "PowerHint": "EXPENSIVE_RENDERING",
             "Node": "IPASustainablePower",
             "Duration": 0,
-            "Value": "10000"
+            "Value": "8000"
         }
     ]
 }

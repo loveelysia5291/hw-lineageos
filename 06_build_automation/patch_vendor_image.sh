@@ -159,6 +159,8 @@ if [[ -f "${MNT_DIR}/etc/init/hisi_init.rc" ]]; then
 fi
 if [[ -f "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc" ]]; then
     sed -i 's/^[[:space:]]*group system wifi$/    group system wifi bluetooth gps/' "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc"
+    # Stop oam_hisi 5-second crash loop (fails opening /data/vendor/log/hi110x/bfg_log & triggers flags_health_check)
+    sed -i '/^[[:space:]]*start oam_hisi/d; /oam_hisi has started/d' "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc"
     set_xattr "${MNT_DIR}/etc/init/hw/init.connectivity.kirin980.rc" "u:object_r:vendor_configs_file:s0"
 fi
 
@@ -363,10 +365,11 @@ build_props = {
     "ro.lmk.psi_partial_stall_ms": "100",
     "ro.lmk.psi_complete_stall_ms": "800",
     "ro.lmk.kill_heaviest_task": "true",
-    # liblog tag levels: silence vendor FPC HAL polling spam (vendor_init is
-    # allowed set_prop(log_tag_prop) in plat_sepolicy.cil)
+    # liblog tag levels: silence vendor FPC HAL & audio circular-queue log spam
+    # (vendor_init is allowed set_prop(log_tag_prop) in plat_sepolicy.cil)
     "persist.log.tag.fpc_tac": "S",
     "persist.log.tag.fpc_fingerprint_hal": "S",
+    "persist.log.tag.asd": "S",
 }
 for k, v in build_props.items():
     pat = re.compile(rf"^{re.escape(k)}=.*$", re.M)
