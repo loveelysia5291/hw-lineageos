@@ -41,9 +41,9 @@ on post-fs-data
     write /proc/sys/vm/page-cluster 0
     write /proc/sys/vm/swappiness 100
     write /proc/sys/vm/vfs_cache_pressure 80
-    write /proc/sys/vm/min_free_kbytes 12288
-    write /proc/sys/vm/watermark_scale_factor 60
-    write /proc/sys/vm/extra_free_kbytes 12288
+    write /proc/sys/vm/min_free_kbytes 16384
+    write /proc/sys/vm/watermark_scale_factor 75
+    write /proc/sys/vm/extra_free_kbytes 0
     write /proc/sys/vm/dirty_background_ratio 5
     write /proc/sys/vm/dirty_ratio 15
     write /proc/sys/vm/dirty_writeback_centisecs 300
@@ -80,9 +80,9 @@ on property:sys.boot_completed=1
     write /proc/sys/vm/page-cluster 0
     write /proc/sys/vm/swappiness 100
     write /proc/sys/vm/vfs_cache_pressure 80
-    write /proc/sys/vm/min_free_kbytes 12288
-    write /proc/sys/vm/watermark_scale_factor 60
-    write /proc/sys/vm/extra_free_kbytes 12288
+    write /proc/sys/vm/min_free_kbytes 16384
+    write /proc/sys/vm/watermark_scale_factor 75
+    write /proc/sys/vm/extra_free_kbytes 0
     write /proc/sys/vm/dirty_background_ratio 5
     write /proc/sys/vm/dirty_ratio 15
     write /proc/sys/vm/dirty_writeback_centisecs 300
@@ -185,9 +185,9 @@ on property:sys.boot_completed=1
     write /sys/devices/system/cpu/cpu6/core_ctl/update_interval_ms 19
 
 on property:sys.sysctl.extra_free_kbytes=48000
-    write /proc/sys/vm/min_free_kbytes 12288
-    write /proc/sys/vm/extra_free_kbytes 12288
-    write /proc/sys/vm/watermark_scale_factor 60
+    write /proc/sys/vm/min_free_kbytes 16384
+    write /proc/sys/vm/extra_free_kbytes 0
+    write /proc/sys/vm/watermark_scale_factor 75
 
 # Persistent toggle for Wi-Fi behavior during screen-off sleep (default in kernel: Y / always stay connected)
 on property:persist.vendor.wifi.keep_on_in_sleep=0

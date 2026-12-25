@@ -361,8 +361,10 @@ build_props = {
     "ro.lmk.use_minfree_levels": "false",
     "ro.lmk.thrashing_limit": "150",
     "ro.lmk.thrashing_limit_critical": "450",
-    "ro.lmk.swap_free_low_percentage": "10",
-    "ro.lmk.psi_partial_stall_ms": "100",
+    "ro.lmk.swap_compression_ratio": "3",
+    "ro.lmk.swap_compression_ratio_div": "1",
+    "ro.lmk.swap_free_low_percentage": "5",
+    "ro.lmk.psi_partial_stall_ms": "150",
     "ro.lmk.psi_complete_stall_ms": "800",
     "ro.lmk.kill_heaviest_task": "true",
     # liblog tag levels: silence vendor FPC HAL & audio circular-queue log spam
@@ -530,6 +532,13 @@ PY
     chown 0:2000 "${MNT_DIR}/bin/hignss_1103"
     chmod 0755 "${MNT_DIR}/bin/hignss_1103"
     set_xattr "${MNT_DIR}/bin/hignss_1103" "u:object_r:hi110x_daemon_exec:s0"
+fi
+
+if [[ -f "${MNT_DIR}/lib64/libprocessgroup.so" ]]; then
+    python3 "${SCRIPT_DIR}/patch_libprocessgroup.py" "${MNT_DIR}/lib64/libprocessgroup.so"
+    chown 0:0 "${MNT_DIR}/lib64/libprocessgroup.so"
+    chmod 0644 "${MNT_DIR}/lib64/libprocessgroup.so"
+    set_xattr "${MNT_DIR}/lib64/libprocessgroup.so" "u:object_r:same_process_hal_file:s0"
 fi
 
 python3 "${SCRIPT_DIR}/patch_build_props.py" "${MNT_DIR}" "u:object_r:vendor_file:s0"

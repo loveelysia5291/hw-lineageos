@@ -311,6 +311,19 @@ PY
             chmod 0644 "${SYS_LIB64}/libaudiohal.so"
             set_xattr "${SYS_LIB64}/libaudiohal.so" "u:object_r:system_lib_file:s0"
         fi
+        SYS_PG_SO=""
+        if [[ -f "${MNT_PART}/lib64/libprocessgroup.so" ]]; then
+            SYS_PG_SO="${MNT_PART}/lib64/libprocessgroup.so"
+        elif [[ -f "${MNT_PART}/system/lib64/libprocessgroup.so" ]]; then
+            SYS_PG_SO="${MNT_PART}/system/lib64/libprocessgroup.so"
+        fi
+        if [[ -n "${SYS_PG_SO}" ]]; then
+            echo "==> Patching ${SYS_PG_SO} to avoid isolated-UID EBUSY cgroup spinloop"
+            python3 "${SCRIPT_DIR}/patch_libprocessgroup.py" "${SYS_PG_SO}"
+            chown 0:0 "${SYS_PG_SO}"
+            chmod 0644 "${SYS_PG_SO}"
+            set_xattr "${SYS_PG_SO}" "u:object_r:system_lib_file:s0"
+        fi
         SYS_TP=""
         if [[ -f "${MNT_PART}/etc/task_profiles.json" ]]; then
             SYS_TP="${MNT_PART}/etc/task_profiles.json"

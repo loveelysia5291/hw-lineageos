@@ -50,6 +50,7 @@ jobs:
             06_build_automation/mega_dl.py \
             06_build_automation/patch_build_props.py \
             06_build_automation/patch_libdlbdsservice.py \
+            06_build_automation/patch_libprocessgroup.py \
             06_build_automation/patch_vendor_selinux_cil.py \
             06_build_automation/sdat_tool.py \
             06_build_automation/sign_ota_zip.py
