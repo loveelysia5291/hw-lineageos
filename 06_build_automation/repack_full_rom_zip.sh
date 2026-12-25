@@ -361,12 +361,23 @@ PY
         elif [[ -f "${MNT_PART}/system/build.prop" ]]; then
             SYS_BP="${MNT_PART}/system/build.prop"
         fi
-        if [[ -n "${SYS_BP}" ]] && grep -q "^dalvik\.vm\.usap_pool_enabled=false" "${SYS_BP}"; then
-            echo "==> Enabling ART USAP Zygote pre-fork pool in ${SYS_BP} for faster cold app launches"
-            sed -i 's/^dalvik\.vm\.usap_pool_enabled=false/dalvik.vm.usap_pool_enabled=true/' "${SYS_BP}"
-            chown 0:0 "${SYS_BP}"
-            chmod 0644 "${SYS_BP}"
-            set_xattr "${SYS_BP}" "u:object_r:system_file:s0"
+        if [[ -n "${SYS_BP}" ]]; then
+            SYS_BP_CHANGED=0
+            if grep -q "^dalvik\.vm\.usap_pool_enabled=false" "${SYS_BP}"; then
+                echo "==> Enabling ART USAP Zygote pre-fork pool in ${SYS_BP} for faster cold app launches"
+                sed -i 's/^dalvik\.vm\.usap_pool_enabled=false/dalvik.vm.usap_pool_enabled=true/' "${SYS_BP}"
+                SYS_BP_CHANGED=1
+            fi
+            if grep -q "^dalvik\.vm\.usap_pool_size_max=" "${SYS_BP}"; then
+                echo "==> Limiting ART USAP standby pool max to 1 worker in ${SYS_BP} (~14 MiB saved)"
+                sed -i 's/^dalvik\.vm\.usap_pool_size_max=.*/dalvik.vm.usap_pool_size_max=1/' "${SYS_BP}"
+                SYS_BP_CHANGED=1
+            fi
+            if [[ "${SYS_BP_CHANGED}" -eq 1 ]]; then
+                chown 0:0 "${SYS_BP}"
+                chmod 0644 "${SYS_BP}"
+                set_xattr "${SYS_BP}" "u:object_r:system_file:s0"
+            fi
         fi
     fi
 

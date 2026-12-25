@@ -825,6 +825,8 @@ def build_enforcing_cil(vers: str, existing_cil: str) -> str:
         f"(allow vendor_init{v} eas_dev (file {RW_FILE}))",
         f"(allow vendor_init{v} vendor_hisi_prop (property_service (set)))",
         f"(allow vendor_init{v} vendor_hisi_prop (file {R_PROP}))",
+        f"(allow vendor_init{v} vendor_audio_prop (property_service (set)))",
+        f"(allow vendor_init{v} vendor_audio_prop (file {R_PROP}))",
         f"(allow vendor_init{v} vendor_dolby_data_file (dir (ioctl read write create getattr setattr lock relabelfrom relabelto open watch watch_reads add_name remove_name search)))",
         f"(allow vendor_init{v} vendor_dolby_data_file (file (getattr setattr relabelfrom relabelto)))",
         "",

@@ -305,6 +305,9 @@ core_only_keys = {
     "ro.hwui.render_ahead",
     "ro.recovery.ui.blank_unblank_on_init",
     "ro.netflix.bsp_rev",
+    "dalvik.vm.heaptargetutilization",
+    "dalvik.vm.heapminfree",
+    "dalvik.vm.heapmaxfree",
 }
 relocated = {
     "sys.brightness.disable_gamma_conversion": "true",
@@ -314,7 +317,6 @@ relocated = {
     "dalvik.vm.heapmaxfree": "8m",
     "aaudio.mmap_policy": "2",
     "aaudio.mmap_exclusive_policy": "1",
-    "ro.input.resampling": "0",
 }
 kept = []
 for raw_line in open(build_prop_path, "r", encoding="utf-8", errors="surrogateescape"):
@@ -326,6 +328,9 @@ for raw_line in open(build_prop_path, "r", encoding="utf-8", errors="surrogatees
                 "sys.brightness.disable_gamma_conversion",
                 "ro.audio.monitorRotation",
                 "ro.build.version.emui",
+                "dalvik.vm.heaptargetutilization",
+                "dalvik.vm.heapminfree",
+                "dalvik.vm.heapmaxfree",
             ):
                 relocated[k] = v
             continue
@@ -348,11 +353,6 @@ PY
         else
             printf "ro.audio.monitorRotation=true\n" >> "${MNT_DIR}/build.prop"
         fi
-        if grep -q "^ro\.input\.resampling=" "${MNT_DIR}/build.prop"; then
-            sed -i 's/^ro\.input\.resampling=.*/ro.input.resampling=0/' "${MNT_DIR}/build.prop"
-        else
-            printf "ro.input.resampling=0\n" >> "${MNT_DIR}/build.prop"
-        fi
     fi
     if grep -q "^ro\.hardware\.fingerprint=" "${MNT_DIR}/build.prop"; then
         sed -i 's/^ro\.hardware\.fingerprint=.*/ro.hardware.fingerprint=schumann/' "${MNT_DIR}/build.prop"
@@ -367,14 +367,13 @@ build_props = {
     "ro.lmk.use_minfree_levels": "false",
     "ro.lmk.thrashing_limit": "150",
     "ro.lmk.thrashing_limit_critical": "450",
-    "ro.lmk.swap_compression_ratio": "3",
+    "ro.lmk.swap_compression_ratio": "4",
     "ro.lmk.swap_compression_ratio_div": "1",
     "ro.lmk.swap_free_low_percentage": "5",
-    "ro.lmk.psi_partial_stall_ms": "150",
+    "ro.lmk.psi_partial_stall_ms": "200",
     "ro.lmk.psi_complete_stall_ms": "800",
     "ro.lmk.kill_heaviest_task": "true",
-    # Global double-buffering & Kirin HAL low-latency audio path
-    "ro.surface_flinger.max_frame_buffer_acquired_buffers": "2",
+    # Kirin HAL on-demand low-latency audio path
     "persist.kirin.media.lowlatency.enable": "true",
     # liblog tag levels: silence vendor FPC HAL & audio circular-queue log spam
     # (vendor_init is allowed set_prop(log_tag_prop) in plat_sepolicy.cil)
