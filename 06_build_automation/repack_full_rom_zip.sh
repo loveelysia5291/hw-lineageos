@@ -223,6 +223,26 @@ PY
             chmod 0644 "${MNT_PART}/etc/build.prop"
             set_xattr "${MNT_PART}/etc/build.prop" "u:object_r:vendor_file:s0"
         fi
+        MIXER_PATHS_XML="${MNT_PART}/etc/audio/hi6405/mixer_paths_SCM.xml"
+        if [[ -f "${MIXER_PATHS_XML}" ]]; then
+            echo "==> Upgrading VoIP communication-speaker* paths in mixer_paths_SCM.xml from 2PA to 4PA (matching EMUI 11)"
+            python3 - "${MIXER_PATHS_XML}" <<'PY'
+import re, sys
+path = sys.argv[1]
+txt = open(path, "r", encoding="utf-8", errors="surrogateescape").read()
+def upgrade_block(src, block_name, old_ref, new_ref):
+    pat = re.compile(rf'(<path\s+name="{re.escape(block_name)}"\s*>.*?</path>)', re.DOTALL)
+    return pat.sub(lambda m: m.group(1).replace(old_ref, new_ref), src, count=1)
+txt = upgrade_block(txt, "communication-speaker", '<path name="audio-2pa-play" />', '<path name="audio-4pa-play" />')
+txt = upgrade_block(txt, "communication-speaker-earpiece", '<path name="force-speaker-2pa" />', '<path name="force-speaker-4pa" />')
+txt = upgrade_block(txt, "communication-speaker-headset", '<path name="force-speaker-2pa" />', '<path name="force-speaker-4pa" />')
+with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as fp:
+    fp.write(txt)
+PY
+            chown 0:0 "${MIXER_PATHS_XML}"
+            chmod 0644 "${MIXER_PATHS_XML}"
+            set_xattr "${MIXER_PATHS_XML}" "u:object_r:vendor_configs_file:s0"
+        fi
     fi
 
     if [[ "${part}" == "odm" && "${KERNEL_SELINUX_MODE}" == "enforcing" ]]; then
@@ -260,6 +280,38 @@ PY
     fi
 
     python3 "${SCRIPT_DIR}/patch_build_props.py" "${MNT_PART}" "${default_ctx}"
+
+    if [[ "${part}" == "system" ]]; then
+        SYS_LIB64=""
+        if [[ -f "${MNT_PART}/lib64/libaudiohal.so" ]]; then
+            SYS_LIB64="${MNT_PART}/lib64"
+        elif [[ -f "${MNT_PART}/system/lib64/libaudiohal.so" ]]; then
+            SYS_LIB64="${MNT_PART}/system/lib64"
+        fi
+        PREGAIN_SO="${REPO_ROOT}/03_device_huawei_schumann/dolby_atmos/af_pregain/libaudiohal.so"
+        if [[ -n "${SYS_LIB64}" && -f "${PREGAIN_SO}" ]]; then
+            FREE_SYS_KB="$(df -Pk "${MNT_PART}" | awk 'NR==2 {print $4}')"
+            if [[ "${FREE_SYS_KB:-0}" -lt 2048 ]]; then
+                umount "${MNT_PART}"
+                truncate -s +8M "${WORK}/${part}_fixed.img"
+                e2fsck -yf "${WORK}/${part}_fixed.img" || true
+                resize2fs "${WORK}/${part}_fixed.img"
+                mount -o loop,rw "${WORK}/${part}_fixed.img" "${MNT_PART}"
+            fi
+            echo "==> Installing stock EffectDapController pregain/bypass wrapper into ${SYS_LIB64}/libaudiohal.so"
+            if [[ ! -f "${SYS_LIB64}/libaudiohal_stock.so" ]]; then
+                mv -f "${SYS_LIB64}/libaudiohal.so" "${SYS_LIB64}/libaudiohal_stock.so"
+            fi
+            chown 0:0 "${SYS_LIB64}/libaudiohal_stock.so"
+            chmod 0644 "${SYS_LIB64}/libaudiohal_stock.so"
+            set_xattr "${SYS_LIB64}/libaudiohal_stock.so" "u:object_r:system_lib_file:s0"
+
+            cp -f "${PREGAIN_SO}" "${SYS_LIB64}/libaudiohal.so"
+            chown 0:0 "${SYS_LIB64}/libaudiohal.so"
+            chmod 0644 "${SYS_LIB64}/libaudiohal.so"
+            set_xattr "${SYS_LIB64}/libaudiohal.so" "u:object_r:system_lib_file:s0"
+        fi
+    fi
 
     if [[ "${part}" == "system" && -f "${MNT_PART}/etc/security/otacerts.zip" && -f "${REPO_ROOT}/06_build_automation/keys/lineage_schumann_ota.x509.pem" ]]; then
         echo "==> Replacing testkey.x509.pem inside /system/etc/security/otacerts.zip with lineage_schumann_ota.x509.pem"
